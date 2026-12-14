@@ -274,6 +274,12 @@ export interface SessionOptions {
   /** Bounded wait for `session/cancel` to settle its prompt (§3.5). */
   readonly cancelSettleMs?: number
   /**
+   * Whether this runtime can serve `/compact` with a summary. False only when the
+   * `--version` probe could not be parsed: the floor was already enforced for a parsed
+   * version, and an unparsed one is answered with the deterministic fallback.
+   */
+  readonly compaction?: boolean
+  /**
    * How long a session may have nothing to do before its child is retired (§3.1), in
    * milliseconds as the setting resolved to; absent or `0` never retires. What counts as
    * nothing to do is `idle`, and it is read again when the clock fires, so a session that
@@ -712,8 +718,24 @@ interface Entry {
    * the checkpoint has not been consumed by a turn, a later request reuses it instead of
    * compacting a Vibe session whose history is already compacted.
    */
-  compacted?: { readonly summary: string; readonly covered: number }
+  compacted?: { readonly summary: string; readonly keys: ReadonlyArray<string>; readonly covered: number }
   live?: Live
+}
+
+/** One request message's identity, for telling the checkpoint Vibe compacted from a later one. */
+function messageKey(message: CompactMessage): string {
+  return createHash("sha1").update(JSON.stringify([message.role, message.content])).digest("hex")
+}
+
+/** Whether a request still opens with the messages a summary covered. */
+function coversPrefix(keys: ReadonlyArray<string>, messages: ReadonlyArray<CompactMessage>): boolean {
+  const width = Math.min(keys.length, messages.length)
+  for (let index = 0; index < width; index += 1) {
+    const message = messages[index]
+    const key = keys[index]
+    if (message === undefined || key === undefined || messageKey(message) !== key) return false
+  }
+  return true
 }
 
 /** One `/compact` call the registry reads, correlated by the id Vibe announced it with. */
@@ -1658,16 +1680,23 @@ export class Sessions {
     if (this.disposed || this.closed.has(sessionID)) return { reason: "no-session" }
     const entry = this.entries.get(sessionID)
     if (entry === undefined || entry.vibeSessionId === undefined) return { reason: "no-session" }
-    // OpenCode asks again when it replaces or discards a held background summary. Vibe's
-    // history is already compacted for this checkpoint, so a second `/compact` would only
-    // summarize the summary; the text it wrote serves the newer request too.
-    const held = this.heldCompaction(entry, messages)
-    if (held !== undefined) return held
+    // A runtime whose version did not parse is served like an older one for this hook
+    // only: its `/compact` detail may be the length alone, which is not a summary. The
+    // deterministic fallback is the answer; the rest of the session is untouched.
+    if (this.options.compaction === false) return { reason: "held" }
     if (entry.loading) return { reason: "busy" }
     // A queued turn would be delivered before this compaction if it were enqueued first;
     // the checkpoint this hook is answering describes the history before it, so the two
     // must not be reordered. No wait: the caller answers with the deterministic fallback.
+    // This is also why a held summary is not served during a live turn: the request that
+    // triggered it carries newer messages than the summary covered, and the fallback keeps
+    // them while the cached text would drop them.
     if (entry.live !== undefined || this.queues.has(sessionID)) return { reason: "busy" }
+    // OpenCode asks again when it replaces or discards a held background summary. While the
+    // request is still the checkpoint Vibe compacted, that text serves it; once a turn has
+    // delivered newer history, the request is a new checkpoint and Vibe is asked again.
+    const held = this.heldCompaction(entry, messages)
+    if (held !== undefined) return held
     if (signal?.aborted) return { reason: "interrupted" }
     let outcome: CompactAttempt = { reason: "busy" }
     await this.serialised(sessionID, async () => {
@@ -1704,20 +1733,54 @@ export class Sessions {
     if (signal?.aborted) return { reason: "interrupted" }
     const capture = compactionCapture()
     entry.compact = capture
-    const cancel = () => void client.cancel(sessionId)
+    let abortSettled = () => {}
+    const aborted = new Promise<void>((resolve) => {
+      abortSettled = resolve
+    })
+    let cancelled = false
+    const cancel = () => {
+      if (cancelled) return
+      cancelled = true
+      void client.cancel(sessionId)
+      abortSettled()
+    }
     signal?.addEventListener("abort", cancel, { once: true })
+    if (signal?.aborted) cancel()
+    const prompt = client.prompt(sessionId, content(COMPACT_COMMAND))
     try {
       try {
-        await client.prompt(sessionId, content(COMPACT_COMMAND))
+        const first = await Promise.race([
+          prompt.then((answer) => ({ settled: true as const, answer })),
+          aborted.then(() => ({ settled: false as const })),
+        ])
+        if (!first.settled) {
+          // The host is gone: use a summary that already arrived, otherwise let the cancel
+          // settle the prompt. A child that ignores it is retired, so the session queue
+          // cannot stay held by a compaction nobody reads; that bound is containment, not a
+          // deadline on `/compact`.
+          const captured = this.compactedSummary(entry, capture, messages)
+          if (captured !== undefined) return captured
+          if (!(await settles(prompt, this.options.cancelSettleMs ?? CANCEL_SETTLE_MS))) {
+            await this.retire(entry, "immediate")
+          }
+          const late = this.compactedSummary(entry, capture, messages)
+          if (late !== undefined) return late
+          return { reason: "interrupted" }
+        }
       } catch (error) {
-        if (signal?.aborted) return { reason: "interrupted" }
-        // A summary that arrived before the failure is still what Vibe wrote; use it.
-        const captured = this.compactedSummary(entry, capture, messages.length)
+        // A summary that arrived before the failure is still what Vibe wrote; use it,
+        // even when the hook was interrupted after the summary reached the capture.
+        const captured = this.compactedSummary(entry, capture, messages)
         if (captured !== undefined) return captured
+        if (signal?.aborted) return { reason: "interrupted" }
         this.note("session.compact.failed", { sessionID: entry.sessionID, reason: sanitize(error, 300) })
         return { reason: "failed", detail: sanitize(error, 300) }
       }
-      if (signal?.aborted) return { reason: "interrupted" }
+      if (signal?.aborted) {
+        const captured = this.compactedSummary(entry, capture, messages)
+        if (captured !== undefined) return captured
+        return { reason: "interrupted" }
+      }
       // The updates are ordered before the reply, so this only covers one delivered a
       // moment later. It is not a deadline for the compaction, which has already ended.
       await Promise.race([capture.settled, after(COMPACT_UPDATE_GRACE_MS)])
@@ -1725,7 +1788,7 @@ export class Sessions {
         this.note("session.compact.failed", { sessionID: entry.sessionID, reason: sanitize(capture.failure, 300) })
         return { reason: "failed", detail: capture.failure }
       }
-      const captured = this.compactedSummary(entry, capture, messages.length)
+      const captured = this.compactedSummary(entry, capture, messages)
       if (captured !== undefined) return captured
       // The command answered, so Vibe did compact: record it even though the runtime did
       // not disclose the text. The next turn must not compact the session a second time.
@@ -1742,13 +1805,13 @@ export class Sessions {
   private compactedSummary(
     entry: Entry,
     capture: CompactCapture,
-    covered: number,
+    messages: ReadonlyArray<CompactMessage>,
   ): CompactAttempt | undefined {
     const summary = capture.summary?.trim()
     if (summary === undefined || summary.length === 0) return undefined
     this.markCompacted(entry)
-    entry.compacted = { summary, covered }
-    this.note("session.compacted", { sessionID: entry.sessionID, covered })
+    entry.compacted = { summary, keys: messages.map(messageKey), covered: messages.length }
+    this.note("session.compacted", { sessionID: entry.sessionID, covered: messages.length })
     return { summary }
   }
 
@@ -1763,12 +1826,24 @@ export class Sessions {
   private heldCompaction(entry: Entry, messages: ReadonlyArray<CompactMessage>): CompactAttempt | undefined {
     if (entry.compactedSeen === undefined) return undefined
     const held = entry.compacted
+    // No text was captured, so the request still owes its own fallback: asking Vibe to
+    // compact an already-compacted history would only repeat that answer.
+    if (held === undefined) return { reason: "held" }
+    // A checkpoint is the delivered history it was built from. Once a turn has delivered
+    // more, the request describes a newer checkpoint and a second `/compact` is the one
+    // Vibe owes it, not a repeat.
+    if (!sameSeen(entry.compactedSeen, entry.seen)) return undefined
+    // The request must still open with the messages the summary covered. OpenCode replaces
+    // a checkpoint's history with the summary itself; extending that text with asks it no
+    // longer carries by index would describe a conversation Vibe never had.
+    if (!coversPrefix(held.keys, messages)) {
+      return entry.checkpoint === undefined ? { reason: "held" } : undefined
+    }
     this.note("compaction.reused", {
       sessionID: entry.sessionID,
-      covered: held?.covered ?? 0,
+      covered: held.covered,
       asked: messages.length,
     })
-    if (held === undefined) return { reason: "held" }
     if (messages.length <= held.covered) return { summary: held.summary }
     return { summary: extendSummary(held.summary, messages.slice(held.covered)) }
   }
@@ -3074,11 +3149,11 @@ export class Sessions {
   }
 
   /**
-   * Compacts the Vibe session to mirror a host compaction (§3.3). Vibe's summary never
-   * crosses ACP — `/compact` answers with a checkpoint pair whose detail is its length
-   * alone — so this asks for the compaction and nothing more: the summary OpenCode stores
-   * is its own, and Vibe's is Vibe's. A prompt it refuses costs the mirror and not the turn:
-   * the session still holds its history, and the next prompt answers from it.
+   * Compacts the Vibe session to mirror a host compaction (§3.3): a checkpoint the hook did
+   * not serve leaves Vibe's history uncompacted, so this asks for the compaction and nothing
+   * more. The summary OpenCode stores is its own; Vibe's is Vibe's. A prompt it refuses costs
+   * the mirror and not the turn: the session still holds its history, and the next prompt
+   * answers from it.
    */
   private async mirror(client: AcpClient, entry: Entry, sessionId: string, checkpoint: string | undefined): Promise<void> {
     try {

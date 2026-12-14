@@ -279,7 +279,9 @@ history.
 
 A hook that is interrupted sends `session/cancel` to the child and answers `interrupted`, which the caller stores as the
 deterministic summary. The hook's `Effect.promise` owns that abort signal and is the only way out: there is no deadline
-on a `/compact`, so a runtime that never settles keeps the session queue until its own turn ends. A child the idle clock
+on a `/compact`. An interrupt returns the fallback to the host at once; the queue body waits for the cancelled prompt
+within the containment bound, then retires a child that ignores `session/cancel`, so a compaction nobody reads cannot
+hold the session. A child the idle clock
 retired is not a fallback either: the queue body spawns through `ensureClient` and opens the Vibe session through the
 normal `session/load` path (`open` with no `Live`, its fence check skipped) before sending `/compact`.
 
@@ -287,13 +289,15 @@ The host runs this hook from two places: an actual compaction (automatic at a st
 and its background precompute, which starts a summary near the threshold and holds it until compaction is due
 (`packages/core/src/session/compaction.ts:359-425,499-530`; the hook cannot tell them apart). The precompute's result is
 stored with the anchor the host chose, and a later precompute replaces it when the tail after that anchor outgrows its
-share of the budget, or when a compaction/revert moved the history's first message. Vibe's history, however, has already
-been compacted by the first `/compact`; a second one would only summarize the summary. So the plugin records the text and
-the message count it answered with, and while the host has not consumed that checkpoint (`compactedSeen`, cleared by the
-turn that takes it, §3.4) a later request reuses that text — extended deterministically with the newer asks — instead of
-sending `/compact` again. That keeps one Vibe compaction behind the checkpoint OpenCode applies. A compaction that
-succeeded without text is remembered the same way: the later request is answered from its own messages rather than by
-asking Vibe again.
+share of the budget, or when a compaction/revert moved the history's first message. The plugin records the text, the
+identity of every message it covered and the delivered lineage it answered with. A later request reuses that text only
+while the lineage has not advanced and the request still opens with those same messages — extended deterministically
+with newer asks when it carries more. A request that arrives during a live turn always falls back, and one that follows
+a delivered turn is a newer checkpoint and is compacted on its own; a request whose history the host replaced with the
+checkpoint itself is answered `held` from its own messages rather than by compacting a history Vibe no longer has. While
+the host has not consumed the checkpoint (`compactedSeen`, cleared by the turn that takes it, §3.4), the turn that takes
+it sends no second `/compact`, so Vibe compacts once per checkpoint OpenCode applies. A compaction that succeeded without
+text is remembered the same way: the later request is answered from its own messages rather than by asking Vibe again.
 
 A checkpoint the hook did not serve — a busy session or a failed `/compact` — is mirrored at the next turn in that
 session: the plugin sends `/compact`, once per checkpoint, before the turn's prompt and only while the session is idle and still holds
@@ -1136,8 +1140,9 @@ subagent wake arriving inside the model's provider options, an enqueued notifica
 message id, a policy ask for a bridged tool publishing the event with those fields, and a steer typed during a bridged call
 showing the next request carrying the native result in its last tool message.
 
-The minimum runtime is 3.2.0 (§3.1), and a runtime whose `--version` cannot be parsed is accepted with a logged line
-rather than refused. The bridged tool list is fixed when a Vibe session opens: Vibe asks a server for its tools once and
+The minimum runtime is 3.2.2 (§3.1), and a runtime whose `--version` cannot be parsed is accepted with a logged line
+rather than refused; its compaction hook answers the deterministic fallback, because a detail that may be a length
+alone is not a summary. The bridged tool list is fixed when a Vibe session opens: Vibe asks a server for its tools once and
 does not handle `notifications/tools/list_changed` — the bridge publishes `capabilities.tools.listChanged: false` for
 that reason — so a tool added to OpenCode mid-session is reachable after the next session (a plugin reload or a new
 OpenCode session), never inside the current one.

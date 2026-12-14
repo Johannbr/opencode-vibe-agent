@@ -322,6 +322,9 @@ export default Plugin.define({
         // How long a session may have nothing to do before its child is retired (§3.1),
         // read in milliseconds so the registry decides nothing about the setting's unit.
         idleTimeoutMs: idleMs,
+        // A runtime whose version did not parse is served `/compact`'s fallback rather
+        // than a summary its detail may not carry (§3.3).
+        compaction: resolved.runtime?.version !== undefined,
         // Opt-in diagnostics: lifecycle notes (ids, reasons, outcomes; never content) on
         // stderr and in this plugin's own log file (§3.11), each payload bounded and one
         // activation capped at 200 of them.
@@ -883,7 +886,7 @@ const COMPACTION_FALLBACK =
 /** The sentence a runtime that should have returned one, but did not, earns. */
 export const COMPACTION_EMPTY_NOTICE =
   "compaction.fallback Vibe finished its compaction without a summary, so OpenCode stores the plugin's own summary. " +
-  "The Vibe session was compacted; a later compaction asks Vibe again."
+  "The Vibe session was compacted; while that checkpoint is held, a later compaction is answered from its request."
 
 /**
  * The `compaction` hook (ARCHITECTURE §3.3): OpenCode's own compaction is answered here
@@ -1353,7 +1356,7 @@ export function placeholders(failure: RuntimeFailure): CatalogModel[] {
   const name =
     failure.reason === "missing"
       ? "Vibe not installed — select for the fix"
-      : `Vibe ${failure.version ?? "below 3.2.0"} is too old — select for the fix`
+      : `Vibe ${failure.version ?? "below 3.2.2"} is too old — select for the fix`
   return [{ id, name, thinking: [] }]
 }
 
