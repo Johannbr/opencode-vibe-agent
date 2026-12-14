@@ -220,7 +220,7 @@ describe("the runtime this build accepts", () => {
       expect(refused.reason).toBe("outdated")
       expect(refused.version).toBe("3.1.4")
       expect(refused.error).toContain("3.1.4")
-      expect(refused.error).toContain("3.2.0")
+      expect(refused.error).toContain("3.2.2")
       expect(refused.error).toContain("uv tool upgrade mistral-vibe")
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -293,9 +293,9 @@ describe("the runtime this build accepts", () => {
     const dir = binDir()
     try {
       const exe = fake(dir)
-      const resolved = await resolveRuntime({ binary: exe, env: {}, home: tmpdir(), run: probe("vibe-acp 3.2.0\r\n") })
+      const resolved = await resolveRuntime({ binary: exe, env: {}, home: tmpdir(), run: probe("vibe-acp 3.2.2\r\n") })
       expect(resolved.error).toBeUndefined()
-      expect(resolved.runtime).toEqual({ binary: realpathSync(exe), version: "3.2.0" })
+      expect(resolved.runtime).toEqual({ binary: realpathSync(exe), version: "3.2.2" })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

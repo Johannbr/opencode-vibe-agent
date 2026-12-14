@@ -17,18 +17,23 @@ All notable changes to this project are documented here. The format follows
   for a shell command it cannot analyze — while an `external_directory` glob is saved as that glob. The answer to Vibe
   is unchanged: still the unique `allow_once`, so an approval never rewrites `~/.vibe/config.toml`.
 
-- **OpenCode's checkpoint now carries Vibe's own compaction summary on `vibe-acp` 3.2.2 or newer.** The provider-scoped
-  `compaction` hook sends Vibe's `/compact` in the existing session and reads the summary from the completed tool call
-  whose `toolCallId` matches its start update, so OpenCode stores that summary and no compaction model call is made.
-  `agents.compaction.model` stays unnecessary. A runtime that finishes without a summary, an old runtime, a session with
-  no open child and a turn already running keep the deterministic fallback, and each says what happened without
-  reporting an empty summary. A checkpoint the hook served is not compacted a second time at the next turn.
+- **OpenCode's checkpoint now carries Vibe's own compaction summary.** The provider-scoped `compaction` hook sends
+  Vibe's `/compact` in the existing session and reads the summary from the completed tool call whose `toolCallId` matches
+  its start update, so OpenCode stores that summary and no compaction model call is made. `agents.compaction.model`
+  stays unnecessary. A child the idle timeout retired is reopened through the normal `session/load` path and compacted,
+  and an interrupted hook sends `session/cancel` and answers deterministically instead of leaving Vibe compacting for a
+  caller that is gone. OpenCode's background precompute also runs this hook; while that checkpoint is still held, a later
+  request reuses the summary — extended with its newer asks — rather than compacting a Vibe history that is already
+  compacted. A live turn, a failed `/compact` and an empty answer keep the deterministic fallback, and each says what
+  happened without reporting an empty summary. A checkpoint the hook served is not compacted a second time at the next
+  turn.
 
 ### Changed
 
-- **An older `vibe-acp` gets a warning and the deterministic summary.** 3.2.0 and 3.2.1 report a length-only detail from
-  `/compact`, so the hook does not treat it as the summary; the next turn still mirrors the checkpoint into Vibe, and the
-  warning names `uv tool upgrade mistral-vibe`.
+- **The runtime floor is `vibe-acp` 3.2.2.** 3.2.0 and 3.2.1 finish `/compact` with a length-only detail, so they can no
+  longer serve OpenCode's checkpoint from Vibe's summary. They resolve as outdated through the existing placeholder
+  model (`vibe-agent/vibe-outdated`), whose reply names `uv tool upgrade mistral-vibe`; activation still succeeds and
+  the rest of the plugin is unchanged.
 
 ## [0.4.2] — 2026-12-09
 

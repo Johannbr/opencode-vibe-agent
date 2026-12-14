@@ -3,11 +3,12 @@
 //
 // From vibe-acp 3.2.2 the `compaction` hook asks Vibe's `/compact` and returns the summary
 // the runtime emits (`vibe/acp/commands/controller.py:206-225`,
-// `vibe/acp/utils.py:263-296`). An older runtime, a session with no open child, a live turn
-// and a compaction that settles without text keep this deterministic fallback, built from
-// the request the host would have sent and from nothing else: the objective the conversation
-// opened with and the asks it ended on. The plugin stores none of it — the row is the host's
-// own.
+// `vibe/acp/utils.py:263-296`). A live turn, an interrupted hook and a compaction that
+// settles without text keep this deterministic fallback, built from the request the host
+// would have sent and from nothing else: the objective the conversation opened with and the
+// asks it ended on. `extendSummary` carries a summary Vibe already wrote into a later
+// request for the same checkpoint, so the newer asks are not lost without a second
+// `/compact`. The plugin stores none of it — the row is the host's own.
 
 import { textOf } from "../model/prompt.ts"
 
@@ -106,4 +107,23 @@ export function compactSummary(messages: ReadonlyArray<CompactMessage>): string 
     lines.push("", "Latest requests:", ...recent.map((text) => `- ${cut(text, RECENT_MAX)}`))
   }
   return lines.join("\n")
+}
+
+/**
+ * A summary Vibe already wrote for this checkpoint, extended with the user asks a later
+ * request carries beyond it. OpenCode can replace a held background summary with one that
+ * covers more messages; asking Vibe to compact again would summarize a history Vibe has
+ * already compacted, so the newer asks are appended deterministically instead. That keeps
+ * one Vibe compaction behind the checkpoint OpenCode applies.
+ */
+export function extendSummary(summary: string, beyond: ReadonlyArray<CompactMessage>): string {
+  const asks: string[] = []
+  for (const message of beyond) {
+    const text = asked(message)
+    if (text !== undefined) asks.push(text)
+  }
+  const base = summary.trimEnd()
+  if (asks.length === 0) return base
+  const recent = asks.slice(-RECENT_KEPT).map((text) => `- ${cut(text, RECENT_MAX)}`)
+  return [base, "", "Latest requests:", ...recent].join("\n")
 }

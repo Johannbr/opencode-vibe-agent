@@ -308,9 +308,6 @@ export default Plugin.define({
         // A surface shows the figure from this, and asks `cost` for what it missed (§3.6).
         onCost: (sessionID, usd) => costs.publish(sessionID, usd),
         launcher: { binary, args, env, containment },
-        // The version gate for Vibe's own compaction summary (§3.3): 3.2.2 is the release
-        // whose `/compact` returns it to ACP clients.
-        ...(resolved.runtime?.version === undefined ? {} : { version: resolved.runtime.version }),
         store,
         // Every refusal this part raises that a user has to act on is a notice, not only a
         // stream error: the toast it earns is decided in one place (§3.11).
@@ -875,21 +872,13 @@ export interface CompactionSessions {
    * Runs Vibe's `/compact` in the session this checkpoint describes (§3.3). It answers
    * with the summary the runtime returned, or the reason no summary may be used.
    */
-  compact(sessionID: string): Promise<CompactAttempt>
+  compact(sessionID: string, messages: ReadonlyArray<{ readonly role?: unknown; readonly content?: RequestContent }>, signal?: AbortSignal): Promise<CompactAttempt>
 }
 
 /** What a compaction says when the summary cannot be drawn from the request. */
 const COMPACTION_FALLBACK =
   "Earlier conversation, summarized by Mistral Vibe before its own compaction. The summary's text could not be " +
   "read from this request."
-
-/**
- * The one sentence an operator reads when Vibe could not supply the summary. The runtime
- * version is the actionable half: 3.2.2 is where ACP started carrying it.
- */
-export const COMPACTION_RUNTIME_NOTICE =
-  "compaction.fallback Vibe did not return a compaction summary (vibe-acp 3.2.2 or newer is required), so OpenCode " +
-  'stores the plugin\'s own summary. Run "uv tool upgrade mistral-vibe" to have Vibe write it.'
 
 /** The sentence a runtime that should have returned one, but did not, earns. */
 export const COMPACTION_EMPTY_NOTICE =
@@ -898,19 +887,19 @@ export const COMPACTION_EMPTY_NOTICE =
 
 /**
  * The `compaction` hook (ARCHITECTURE §3.3): OpenCode's own compaction is answered here
- * instead of reaching the provider, which has no summary to give. From 3.2.2 the hook
- * asks Vibe to compact its own session and uses the summary it returns; an older runtime,
- * a session with no open child, and a turn already running are answered from the request
- * the host would have sent, deterministically and in memory. The session records what the
- * checkpoint covered so the turn after it continues the session it has instead of starting
- * over (§3.4). Nothing is stored: the checkpoint is the host's own.
+ * instead of reaching the provider, which has no summary to give. The hook asks Vibe to
+ * compact its own session and uses the summary it returns; a live turn, a failed or empty
+ * compaction, and an interrupted one are answered from the request the host would have
+ * sent, deterministically and in memory. The session records what the checkpoint covered
+ * so the turn after it continues the session it has instead of starting over (§3.4).
+ * Nothing is stored: the checkpoint is the host's own.
  */
 export function compactionAnswer(
   sessions: CompactionSessions,
   notify?: (level: "warning" | "error", message: string) => void,
 ): (event: CompactionEvent) => Effect.Effect<void> {
   return (event) =>
-    Effect.promise(async () => {
+    Effect.promise(async (signal) => {
       const users: RequestContent[] = []
       for (const message of event.messages) {
         if (message.role !== "user" || message.content === undefined) continue
@@ -918,13 +907,18 @@ export function compactionAnswer(
       }
       sessions.observeCompaction(event.sessionID, users)
       try {
-        const attempt = await sessions.compact(event.sessionID)
+        const attempt = await sessions.compact(event.sessionID, event.messages, signal)
+        // An interrupted hook answers with the deterministic summary: the compaction it
+        // asked for was cancelled, so there is no Vibe text to store.
+        if (attempt.reason === "interrupted") {
+          event.result = { summary: compactSummary(event.messages) }
+          return
+        }
         const summary = attempt.summary?.trim()
         if (summary !== undefined && summary.length > 0) {
           event.result = { summary }
           return
         }
-        if (attempt.reason === "old-runtime") notify?.("warning", COMPACTION_RUNTIME_NOTICE)
         if (attempt.reason === "missing-summary") notify?.("warning", COMPACTION_EMPTY_NOTICE)
         event.result = { summary: compactSummary(event.messages) }
       } catch {

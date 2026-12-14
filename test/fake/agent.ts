@@ -402,6 +402,8 @@ interface Script {
     readonly empty?: boolean
     /** Settle a different call first, carrying a decoy summary: correlation is by id, not text. */
     readonly decoy?: boolean
+    /** Send the start update, then wait for `session/cancel` before answering cancelled. */
+    readonly hold?: boolean
   }
   /**
    * Hold the `_identity/read` answer until `_account/read` has been received, so a test can
@@ -1514,6 +1516,18 @@ async function handle(line: string): Promise<void> {
             },
             sessionId,
           )
+          if (script.compact?.hold === true) {
+            // Vibe holds a compaction whose client has not answered yet; the cancel is what
+            // ends it. The bound only keeps a broken client from leaving the fixture stuck.
+            const end = Date.now() + 5_000
+            while (!cancelled && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10))
+            if (cancelled) {
+              promptServing = false
+              turnActive = false
+              send({ id, result: { stopReason: "cancelled" } })
+              return
+            }
+          }
           if (script.compact?.missing !== true) {
             if (script.compact?.decoy === true) {
               update(
