@@ -195,13 +195,13 @@ export function locateNode(options: LocateOptions = {}): string | undefined {
 }
 
 /**
- * The oldest runtime this build is written against (ARCHITECTURE §3.2, §4.6). The
- * reasoning-level selector moved to ACP's `thought_level` category in 3.2.0 and the
- * host-tool bridge is written against the 3.2.0 descriptor, so an older runtime is a
+ * The oldest runtime this build is written against (ARCHITECTURE §3.2, §3.3, §4.6). The
+ * reasoning-level selector moved to ACP's `thought_level` category in 3.2.0, and 3.2.2 is
+ * the release whose `/compact` returns its summary over ACP, so an older runtime is a
  * resolution failure carrying the upgrade command — not a session that half works, and
  * not a throw (D8): activation registers one placeholder model from it.
  */
-export const MIN_VIBE_VERSION = "3.2.0"
+export const MIN_VIBE_VERSION = "3.2.2"
 
 /** Reads a runtime's own `--version` output; injectable so tests spawn nothing. */
 export type VersionProbe = (binary: string) => Promise<string | undefined>
