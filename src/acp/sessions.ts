@@ -2196,6 +2196,10 @@ export class Sessions {
       // The rewind edge only answers for the entry that contains the boundary, and that
       // entry starts at or before it: `count <= index`, always.
       entry.seen = seenOf(snapshot.users.slice(0, count).map((message) => message.key))
+      // The checkpoint a `/compact` answered described the history before this rewind, so
+      // neither the served summary nor its marker describes what the host shows now.
+      entry.compactedSeen = undefined
+      entry.compacted = undefined
       entry.covers = kept
       entry.messages = kept.length
       // The replay above already opened the shortened session on this child;
@@ -2528,7 +2532,7 @@ export class Sessions {
       // Vibe compacts once per checkpoint, and only in the session that has one to mirror.
       // A `/compact` the compaction hook already ran for this very checkpoint is that
       // once: the summary the host stored came from it, so the turn must not repeat it.
-      mirror: continues && entry.mirrored !== opening && !sameSeen(entry.compactedSeen, witnessed?.seen),
+      mirror: continues && entry.mirrored !== opening && entry.compactedSeen === undefined,
       behind: continues && witnessed !== undefined ? witnessed.users : [],
     }
 
