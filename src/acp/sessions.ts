@@ -1833,6 +1833,11 @@ export class Sessions {
     // more, the request describes a newer checkpoint and a second `/compact` is the one
     // Vibe owes it, not a repeat.
     if (!sameSeen(entry.compactedSeen, entry.seen)) return undefined
+    // A shorter request no longer carries the history the summary covered: a revert inside
+    // the last turn drops its parts without moving the delivered lineage. The request's own
+    // fallback describes what the host shows now; the cached text may describe work that was
+    // reverted.
+    if (messages.length < held.keys.length) return { reason: "held" }
     // The request must still open with the messages the summary covered. OpenCode replaces
     // a checkpoint's history with the summary itself; extending that text with asks it no
     // longer carries by index would describe a conversation Vibe never had.

@@ -104,6 +104,14 @@ async function fallback(h: Harness, notice: string): Promise<HookEvent> {
   return event
 }
 
+/** A harness with one scripted turn and one `/compact` summary, for checkpoint cases. */
+function oneAsked(): Harness {
+  return harness({
+    turns: [[{ text: "a" }]],
+    compact: { summary: "Vibe remembered one." },
+  })
+}
+
 /** A harness with two scripted turns and one `/compact` summary, for checkpoint cases. */
 function twoAsked(): Harness {
   return harness({
@@ -310,11 +318,22 @@ describe("answering the compaction", () => {
     await h.dispose()
   })
 
+  test("a shorter request after the compaction is answered from the request", async () => {
+    const h = oneAsked()
+    await h.drive({ prompt: userPrompt("one") })
+    await compacted(h, [...said("one"), answered])
+
+    // A revert inside the last turn drops the answer without moving the delivered lineage.
+    // The checkpoint Vibe wrote covers it, so it is not served into the shorter request.
+    const messages = said("one")
+    const event = await compacted(h, messages)
+    expect(event.result?.summary).toBe(compactSummary(messages))
+    expect(h.prompts().filter((prompt) => prompt === "/compact")).toHaveLength(1)
+    await h.dispose()
+  })
+
   test("a checkpoint that replaced the compacted history is answered from the request", async () => {
-    const h = harness({
-      turns: [[{ text: "a" }]],
-      compact: { summary: "Vibe remembered one." },
-    })
+    const h = oneAsked()
     await h.drive({ prompt: userPrompt("one") })
     await compacted(h, said("one"))
 
