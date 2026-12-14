@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.3] — 2026-12-15
 
 ### Added
 
@@ -22,11 +22,13 @@ All notable changes to this project are documented here. The format follows
   its start update, so OpenCode stores that summary and no compaction model call is made. `agents.compaction.model`
   stays unnecessary. A child the idle timeout retired is reopened through the normal `session/load` path and compacted,
   and an interrupted hook sends `session/cancel` and answers deterministically instead of leaving Vibe compacting for a
-  caller that is gone. OpenCode's background precompute also runs this hook; while that checkpoint is still held, a later
-  request reuses the summary — extended with its newer asks — rather than compacting a Vibe history that is already
-  compacted. A live turn, a failed `/compact` and an empty answer keep the deterministic fallback, and each says what
-  happened without reporting an empty summary. A checkpoint the hook served is not compacted a second time at the next
-  turn.
+  caller that is gone; a child that ignores the cancel is retired after the containment bound, so the session queue is
+  released. OpenCode's background precompute also runs this hook; while that checkpoint is still held and the request
+  still opens with the history it covered, a later request reuses the summary — extended with its newer asks — rather
+  than compacting a Vibe history that is already compacted. A turn that delivered newer history gets its own compaction,
+  and a request whose history the host replaced with the checkpoint is answered from its own text. A live turn, a failed
+  `/compact` and an empty answer keep the deterministic fallback, and each says what happened without reporting an empty
+  summary. A checkpoint the hook served is not compacted a second time at the next turn.
 
 ### Changed
 
