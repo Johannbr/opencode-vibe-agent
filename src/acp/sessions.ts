@@ -23,6 +23,7 @@ import {
   BACKGROUND_SOURCES,
   COMPACT_COMMAND,
   NATIVE_TOOL_NAMES,
+  OPENCODE_META_TOOLS,
   PROVIDER_ID,
   STORAGE_SESSION,
   UTILITY_SETTING,
@@ -576,6 +577,12 @@ interface Live {
   join?: Promise<void>
   /** The turn's one stop: a second fence awaits it instead of returning early. */
   stop?: Promise<void>
+  /**
+   * The error this turn owes a session even though its fence swallowed it: a native Vibe
+   * call that ran in `"opencode"` mode. A plain cancel leaves it absent, so a turn the user
+   * ended stays silent, and a turn this plugin stopped still says why.
+   */
+  violation?: Refused
   /** The last cumulative counters seen while this turn's prompt was in flight. */
   usage?: Counts
   /** The snapshot immediately before `usage`, so the final call's prompt is a delta. */
@@ -3635,8 +3642,10 @@ export class Sessions {
       if (child !== undefined && entry.child === child) entry.baseline = carryCounters(cumulative, advanced)
       // The finish is emitted from the state the turn ended in: a fence that raced
       // the closing path still reports a normal stop, never `other`, which OpenCode
-      // reads as an unknown finish reason and reports as a provider failure.
-      if (live.fenced.value) this.stopped(live, "cancelled", usage)
+      // reads as an unknown finish reason and reports as a provider failure. A fence
+      // this plugin had to make over its own violation is that failure, so it says so.
+      if (live.violation !== undefined) this.stopped(live, "failed", usage)
+      else if (live.fenced.value) this.stopped(live, "cancelled", usage)
       else if (failure !== undefined || stored !== undefined) this.stopped(live, "failed", usage)
       else if (response !== undefined) this.finish(live, usage, response)
       failure ??= stored
@@ -3653,7 +3662,10 @@ export class Sessions {
       if (failure instanceof Error) failure = this.explained(failure, entry)
     }
     this.note("turn.ended", { sessionID: entry.sessionID, fenced: live.fenced.value })
-    if (live.fenced.value) return
+    // A fence the user asked for stays silent, which is what makes a cancel silent. One
+    // this turn had to make still says why: its violation outlives the fence (D4).
+    if (live.fenced.value && live.violation === undefined) return
+    if (live.violation !== undefined) throw live.violation
     if (failure !== undefined) throw failure
   }
 
@@ -4744,7 +4756,9 @@ export class Sessions {
     let call = live.calls.get(id)
     if (!call) {
       // Vibe announces a call with its input before it asks; an update without an
-      // input is not enough to publish a call whose arguments OpenCode must judge.
+      // input is not enough to publish a call whose arguments OpenCode must judge. A
+      // compaction's own tool calls carry no `_meta.tool_name` either, which is why they
+      // never reach `isStray` — their summary is read by `captureCompaction` instead.
       if (tool === undefined || rawInput === undefined) return
       call = { id, tool, rawInput, consumed: false, settled: false, bridged: this.isBridged(tool) }
       live.calls.set(id, call)
@@ -4755,13 +4769,44 @@ export class Sessions {
     const status = typeof update.status === "string" ? update.status : undefined
     if (call.settled || (status !== "completed" && status !== "failed")) return
     call.settled = true
+    if (call.bridged) return
     const failure = status === "failed"
-    if (!call.bridged) {
-      live.emit({ type: "tool-result", id, tool: call.tool, text: resultText(update, failure), isError: failure })
-      // A park waiting on this call may now end the step: its result is in the same
-      // stream as the call it answers, and nothing of this step is left unsettled.
-      this.release(live)
+    if (this.isStray(call.tool)) this.stray(live, call, failure && denied(update))
+    else live.emit({ type: "tool-result", id, tool: call.tool, text: resultText(update, failure), isError: failure })
+    // A park waiting on this call may now end the step: its result is in the same
+    // stream as the call it answers, and nothing of this step is left unsettled.
+    this.release(live)
+  }
+
+  /**
+   * Whether this call is one `"opencode"` mode has no place for: any native Vibe tool but
+   * the two meta tools, a denial or a success alike. A bridged name never reaches here.
+   */
+  private isStray(tool: string): boolean {
+    return this.mode === "opencode" && !OPENCODE_META_TOOLS.has(tool)
+  }
+
+  /**
+   * A native Vibe call in `"opencode"` mode, where Vibe's own tools are off. At its first
+   * sighting it is indistinguishable from one on its way to a denial — `in_progress`, no
+   * permission ask (spike Q8) — so it is judged here, where the outcome says which it was.
+   * A denial is the model's mistake and costs the call a failed part. A call that ran means
+   * a layer above this plugin re-enabled it, and the turn cannot continue: the part says
+   * what happened, the sentence reaches the session as its error and a surface as a toast.
+   */
+  private stray(live: Live, call: Call, wasDenied: boolean): void {
+    const text = wasDenied ? strayDenied(call.tool) : strayRan(call.tool)
+    live.emit({ type: "tool-result", id: call.id, tool: call.tool, text, isError: true })
+    if (wasDenied) return
+    // One error and one toast for the first such call: the sentence travels as the stream
+    // error, whose line drops the marker only a log line would repeat (§3.11).
+    if (live.violation === undefined) {
+      this.options.notify?.("error", text, refusedLine(text))
+      live.violation = new Refused(text)
     }
+    // A turn that already reported its finish has nothing left to stop; its error is
+    // still owed, and `start` throws it after the reply.
+    if (!live.finished.value) void this.fence(live, `native ${call.tool} ran`)
   }
 
   /**
@@ -4901,6 +4946,12 @@ export class Sessions {
     for (const call of live.calls.values()) {
       if (call.settled || call.bridged) continue
       call.settled = true
+      // Announced and never settled still means it started, which in `"opencode"` mode is
+      // the configuration error a call that ran leaves (D4).
+      if (this.isStray(call.tool)) {
+        this.stray(live, call, false)
+        continue
+      }
       live.emit({
         type: "tool-result",
         id: call.id,
@@ -4908,6 +4959,14 @@ export class Sessions {
         text: "The call ended without a result before the turn finished.",
         isError: true,
       })
+    }
+    // A turn that owes an error ends the way a failed one does: the reply's own stop would
+    // read as the answer, with the failure arriving behind it (`stopped`'s mapping is the
+    // same one, so `other` is what a failed turn reports).
+    if (live.violation !== undefined) {
+      live.emit({ type: "usage", usage })
+      live.emit({ type: "finish", reason: finishReason("failed"), raw: "failed" })
+      return
     }
     live.emit({ type: "usage", usage })
     live.emit({ type: "finish", reason: finishReason(response.stopReason), raw: response.stopReason })
@@ -5935,6 +5994,54 @@ function resultText(update: Record<string, unknown>, failure: boolean): string {
   const text = parts.join("\n").trim()
   if (text.length === 0) return failure ? "The call failed." : "The call completed."
   return text.length > 100_000 ? `${text.slice(0, 100_000)}…` : text
+}
+
+/**
+ * Whether Vibe's own policy denied the call: a `failed` update whose `rawOutput` carries the
+ * `tool_denied` error, the display content beside it being the human half ("Tool execution
+ * denied by approval policy"). The recorded update nests the code under `error`, and Vibe's
+ * `_raw_output` can also hand the error object back as `rawOutput` itself, so both are read.
+ * Decoded rather than probed, because the update is wire data from another process; excess
+ * properties are stripped.
+ */
+const POLICY_DENIAL = Schema.Struct({
+  rawOutput: Schema.Union([
+    Schema.Struct({ error: Schema.Struct({ code: Schema.Literals(["tool_denied"]) }) }),
+    Schema.Struct({ code: Schema.Literals(["tool_denied"]) }),
+  ]),
+})
+
+function denied(update: Notification): boolean {
+  return Option.isSome(Schema.decodeUnknownOption(POLICY_DENIAL)(update))
+}
+
+/**
+ * The part a native Vibe call denied by Vibe's own policy leaves in `"opencode"` mode: the
+ * model asked for a tool this mode switched off, so the part says what it tried and that
+ * the tools it was told to use are OpenCode's. The turn carries on, because a model's
+ * wrong guess is not the session's failure.
+ */
+function strayDenied(tool: string): string {
+  return (
+    `Vibe tried its own \`${tool}\`. In OpenCode mode Vibe's tools are off; ` +
+    `the model was told to use OpenCode's tools.`
+  )
+}
+
+/**
+ * The one sentence a native Vibe call that ran earns in `"opencode"` mode, on the session
+ * error and on the toast. The denylist the mode sets is what refuses the names it lists, so
+ * a call that ran is either a name it does not know — one a newer Vibe added — or a layer
+ * above this plugin putting a tool back; Vibe offers no pre-turn tool list to check
+ * (spike Q9), so the sentence names both and the fix that always works.
+ */
+function strayRan(tool: string): string {
+  return (
+    `vibe-agent: Vibe ran its own \`${tool}\` although toolMode is "opencode". The denylist still holds for ` +
+    `every name it lists, so this is a tool name it does not know (a newer Vibe's own) or one a layer above it ` +
+    `put back: an agent profile's enabled_tools, or an enforced organisation/admin config. Remove that override, ` +
+    `or set "toolMode": "vibe" in vibe-agent.json to use Vibe's own tools.`
+  )
 }
 
 /** The summary a completed `/compact` update carries (`vibe/acp/utils.py:285-296`). */

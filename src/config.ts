@@ -167,6 +167,17 @@ export function isToolMode(value: unknown): value is ToolMode | undefined {
 }
 
 /**
+ * The Vibe tools `"opencode"` mode still lets the model call: its own discovery and
+ * programmatic routes, which have no OpenCode equivalent and are how the bridged tools are
+ * reached at all (the spike in `docs/spikes/0.5.0-native-mode.md`, Q1). The names are the
+ * exact `_meta.tool_name` values of a `tool_call`, a denial or a success alike, so anything
+ * else under that key is a tool this mode switched off. `self.sleep` and `self.wait` are
+ * absent on purpose: they only exist inside a `run_typescript` program, and Vibe never
+ * announces one as a call of its own.
+ */
+export const OPENCODE_META_TOOLS: ReadonlySet<string> = new Set(["search_tool_functions", "run_typescript"])
+
+/**
  * The child environment `"opencode"` mode sets on `vibe-acp` (the spike in
  * `docs/spikes/0.5.0-native-mode.md`, Q1 and Q2): the six levers measured there, and nothing else.
  * It is merged over the user's own environment, so their `VIBE_*` variables are left alone in
