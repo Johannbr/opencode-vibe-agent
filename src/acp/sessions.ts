@@ -24,13 +24,15 @@ import {
   NATIVE_TOOL_NAMES,
   PROVIDER_ID,
   STORAGE_SESSION,
-  TOOL_STEERS,
   UTILITY_SETTING,
   VIBE_IDENTITY,
   bridgeNote,
+  bridgeRefusal,
   parseMode,
+  toolSteer,
   type ApprovalMode,
   type SessionKind,
+  type ToolMode,
 } from "../config.ts"
 import { sanitize } from "../redact.ts"
 import type { NoticeOptions } from "../notify.ts"
@@ -301,6 +303,18 @@ export interface SessionOptions {
   /** How the private bridge is run; required when `hostTools` is set. */
   readonly bridge?: BridgeOptions
   /**
+   * Which tool set every session of this instance runs with (ARCHITECTURE §4.6). One child
+   * serves one mode: its environment is fixed at spawn, so a mode is a decision about the
+   * process, never a per-turn one.
+   */
+  readonly toolMode: ToolMode
+  /**
+   * Why `"opencode"` mode has no bridge (its `hostTools` option is off, or no JavaScript
+   * runtime runs the script). Absent while the bridge is expected: a session that never gets
+   * a hello refuses on that instead.
+   */
+  readonly bridgeUnavailable?: string
+  /**
    * Windows containment (ARCHITECTURE §3.5): absent and `"job"` own the child with
    * a Job Object, where a child that cannot be contained is refused; `"taskkill"`
    * is the explicit job-less opt-in. POSIX ignores it either way.
@@ -335,6 +349,15 @@ export interface PermissionWatch {
 
 /** How long `session/cancel` gets before the tree is retired. */
 const CANCEL_SETTLE_MS = 5_000
+
+/**
+ * How long `"opencode"` mode waits for the bridge's hello once a session is open (§4.6). The
+ * hello is not ordered against `session/new`'s answer: the spike's runs show it before that
+ * answer in every run but one, and after it in that one, so the check cannot sit in `open`. What
+ * it waits for is a local pipe connect, not a model call — two seconds is the budget, and it is
+ * paid once per session because a hello is remembered.
+ */
+const BRIDGE_HELLO_GRACE_MS = 2_000
 
 /**
  * How long a `/compact` that already answered waits for the completed update carrying its
@@ -1490,6 +1513,16 @@ export class Sessions {
    * capability, and no session may declare a server nothing is listening on.
    */
   private bridge?: Bridge
+  /** The tool set this instance's children run with (§4.6); one child serves one mode. */
+  private readonly mode: ToolMode
+  /**
+   * Sessions whose bridge has said hello (§4.6): the pipe is bound and the tool list handed
+   * over. Kept for the instance's life, because a reopened session reuses the same child's
+   * bridge and a hello is not worth waiting for twice.
+   */
+  private readonly hellos = new Set<string>()
+  /** The one turn of a session waiting on that hello, so it stops waiting when it arrives. */
+  private readonly helloWaiters = new Map<string, () => void>()
   /** Parked bridged calls, keyed `sessionID|rpcId`. */
   private readonly parks = new Map<string, Park>()
   private parkSeq = 0
@@ -1630,6 +1663,7 @@ export class Sessions {
 
   constructor(options: SessionOptions) {
     this.options = options
+    this.mode = options.toolMode
     if (options.hostTools !== undefined) {
       if (!options.bridge) throw new Error("vibe-agent: `hostTools` is set but no bridge runtime was provided")
       this.bridge = new Bridge(options.bridge, {
@@ -1930,9 +1964,13 @@ export class Sessions {
    * What a new session's system block opens with: the identity paragraph every seed
    * carries, then the bridge note while the bridge is on (§4.6). With no bridge there is
    * nothing to reach, so naming those tools would name tools the session does not have.
+   * `"opencode"` mode's note names the set advertised right now, because a tool the model
+   * has to discover first is a tool it has no way to call.
    */
-  private seedNote(): string {
-    return this.bridge === undefined ? VIBE_IDENTITY : `${VIBE_IDENTITY}\n${bridgeNote(this.skill)}`
+  private seedNote(sessionID: string): string {
+    if (this.bridge === undefined) return VIBE_IDENTITY
+    const names = this.advertised(sessionID).map((tool) => tool.name)
+    return `${VIBE_IDENTITY}\n${bridgeNote(this.mode, names, this.skill)}`
   }
 
   /**
@@ -2030,6 +2068,13 @@ export class Sessions {
       )
     }
     this.launchable(input.sessionID)
+    // `"opencode"` mode's tools are all bridged ones (§4.6): a bridge that is not there leaves
+    // the session with nothing to call, so the turn is refused before a child is spawned, and
+    // the sentence names the cause and the mode that needs no bridge at all.
+    if (this.mode === "opencode") {
+      if (this.bridge === undefined) throw this.refuseBridge("the bridge is not running")
+      if (this.options.bridgeUnavailable !== undefined) throw this.refuseBridge(this.options.bridgeUnavailable)
+    }
     // What the host offered this request; the bridge advertises the same set.
     if (this.bridge !== undefined && input.tools !== undefined) {
       this.tools.set(input.sessionID, input.tools)
@@ -2069,6 +2114,8 @@ export class Sessions {
     await this.cancelElicitations(sessionID)
     this.abandonParks(sessionID, `session stopped: ${reason}`)
     this.pendingWakes.delete(sessionID)
+    this.hellos.delete(sessionID)
+    this.helloWaiters.delete(sessionID)
     this.serving.delete(sessionID)
     this.tools.delete(sessionID)
     this.contexts.delete(sessionID)
@@ -2661,7 +2708,7 @@ export class Sessions {
     const plan: Plan = {
       seedSession,
       restart,
-      seed: () => transcript(input.prompt, sources(entry.trust), this.seedNote()).seed,
+      seed: () => transcript(input.prompt, sources(entry.trust), this.seedNote(sessionID)).seed,
       catchUp,
       foreign: carried,
       seedForeign,
@@ -3312,6 +3359,9 @@ export class Sessions {
         client = await this.connection(entry, live)
         opened = await this.open(client, entry, live)
       }
+      // The session is open; `"opencode"` mode needs its bridge to have said hello before a
+      // prompt can be sent, because that hello is what the tools arrived on (§4.6).
+      await this.requireBridge(entry)
       // A row storage still marks in flight is reconciled against the replay this
       // very load carried, before any setting is written and before anything is sent.
       if (entry.unverified !== undefined) await this.confirm(entry, plan.all)
@@ -4082,6 +4132,34 @@ export class Sessions {
    * `session/load` for one it has (ARCHITECTURE §3.1). The replay a load carries is
    * suppressed; its cumulative usage becomes the baseline (§3.6).
    */
+  /**
+   * `"opencode"` mode's one fence over the bridge (§4.6): every tool the model has is an
+   * `mcp_opencode_host.*` tool, so a bridge that never said hello leaves the session with none.
+   * The wait is bounded and paid once per session — a hello is a local pipe connect, and the
+   * spike's runs show it around `session/new`'s answer rather than ordered against it.
+   */
+  private async requireBridge(entry: Entry): Promise<void> {
+    if (this.mode !== "opencode" || this.hellos.has(entry.sessionID)) return
+    await new Promise<void>((resolve) => {
+      const waiter = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      const timer = setTimeout(waiter, BRIDGE_HELLO_GRACE_MS)
+      timer.unref?.()
+      this.helloWaiters.set(entry.sessionID, waiter)
+    })
+    if (this.hellos.has(entry.sessionID)) return
+    throw this.refuseBridge("the bridge did not say hello after `session/new`")
+  }
+
+  /** The one refusal `"opencode"` mode raises, as one notice and one stream error (§3.11). */
+  private refuseBridge(cause: string): Refused {
+    const refusal = new Refused(bridgeRefusal(cause))
+    this.options.notify?.("error", refusal.message, refusedLine(refusal.message))
+    return refusal
+  }
+
   private async open(client: AcpClient, entry: Entry, live?: Live): Promise<SessionResponse> {
     // Already open in this child: a later turn reuses it as it is (§3.1). A session
     // whose marker still has to be settled is the exception — that needs the replay, so
@@ -4664,28 +4742,40 @@ export class Sessions {
   }
 
   /**
-   * What this session advertises to Vibe: the tools the host passed, in its order,
-   * minus the ones Vibe already has natively, minus anything an explicit allowlist
-   * excludes. Empty is a legitimate answer — a first turn that passed no tools
-   * advertises none — and there is no fallback list: what the host does not pass,
-   * Vibe cannot call.
+   * What this session advertises to Vibe: the tools the host passed, in its order, minus the
+   * ones an explicit allowlist excludes. Empty is a legitimate answer — a first turn that passed
+   * no tools advertises none — and there is no fallback list: what the host does not pass, Vibe
+   * cannot call.
    *
-   * The host's `question` is the one exception, and only when this session really has
+   * `"vibe"` mode also drops the tools Vibe already has natively, because there the two sets
+   * meet and a duplicate would give the model two ways to do one thing; `"opencode"` mode keeps
+   * them, because its child environment switches Vibe's own off and the host's version is then
+   * the only one (§4.6).
+   *
+   * The host's `question` is dropped in `"vibe"` mode only, and only when this session really has
    * the native tool: a child that advertised `elicitation.form` answers Vibe's own
-   * `ask_user_question` in OpenCode's question dock, so bridging `question` beside it
-   * would offer the model a second, 60 s-bound copy of the same user input (§4.7). An
-   * explicit `hostTools` list is the operator's decision and is left alone.
+   * `ask_user_question` in OpenCode's question dock, so bridging `question` beside it would offer
+   * the model a second, 60 s-bound copy of the same user input (§4.7). An explicit `hostTools`
+   * list is the operator's decision and is left alone.
    */
   private advertised(sessionID: string): BridgeTool[] {
     const passed = this.tools.get(sessionID) ?? []
     const allow = this.options.hostTools ?? []
+    const exclusive = this.mode === "vibe"
     const seen = new Set<string>()
     const tools: BridgeTool[] = []
     for (const tool of passed) {
-      if (tool.name.length === 0 || seen.has(tool.name) || NATIVE_TOOL_NAMES.has(tool.name)) continue
-      // Automatic mode drops `question` while this session's child can ask natively;
-      // an explicit list is left as the operator wrote it (§4.7).
-      if (allow.length === 0 && tool.name === "question" && this.entries.get(sessionID)?.forms !== undefined) {
+      if (tool.name.length === 0 || seen.has(tool.name)) continue
+      if (exclusive && NATIVE_TOOL_NAMES.has(tool.name)) continue
+      // Automatic mode drops `question` while this session's child can ask natively; an
+      // explicit list is left as the operator wrote it, and `"opencode"` mode has no native
+      // ask to prefer (§4.7).
+      if (
+        exclusive &&
+        allow.length === 0 &&
+        tool.name === "question" &&
+        this.entries.get(sessionID)?.forms !== undefined
+      ) {
         this.skip(sessionID, tool.name, "the native question tool is served by form elicitation")
         continue
       }
@@ -4701,9 +4791,10 @@ export class Sessions {
         continue
       }
       seen.add(tool.name)
-      // A tool whose capability Vibe also has natively is steered in its own
-      // description, because the model chooses between the two by what it reads here.
-      const steer = TOOL_STEERS[tool.name]
+      // A tool whose capability Vibe also has natively is steered in its own description,
+      // because the model chooses between the two by what it reads here — and `"opencode"`
+      // mode has no second tool to choose, so it steers only what both modes need said.
+      const steer = toolSteer(tool.name, this.mode)
       const description =
         steer === undefined
           ? tool.description
@@ -4733,6 +4824,10 @@ export class Sessions {
     const tools = this.advertised(sessionID)
     this.note("tools.advertised", { sessionID, tools: tools.map((tool) => tool.name) })
     transport.tools(tools)
+    // `"opencode"` mode's fence reads this (§4.6): until a hello, the session has no tools.
+    this.hellos.add(sessionID)
+    this.helloWaiters.get(sessionID)?.()
+    this.helloWaiters.delete(sessionID)
   }
 
   /**
@@ -5387,13 +5482,14 @@ export class Sessions {
   }
 
   /**
-   * The host's inbox events (ARCHITECTURE §3.5, §3.9). An enqueued synthetic subagent
+   * The host's inbox events (ARCHITECTURE §3.5, §3.9). An enqueued synthetic background
    * notification is remembered per session until a request delivers it — only the
    * notification id is kept, never the child session, state or text. A user message the
    * host enqueued (or promoted) as a `steer` cancels the running turn so the request
    * that follows carries it, and a cancellation takes back what the two events above
-   * recorded (`withdraw`). Everything else changes nothing: a queued delivery, an item
-   * of another kind, the turn's own message, a session with no live turn.
+   * recorded (`withdraw`). Everything else changes nothing: a queued delivery, a
+   * synthetic item that reports no background work, the turn's own message, a session
+   * with no live turn.
    */
   inboxEvent(
     type: "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed",

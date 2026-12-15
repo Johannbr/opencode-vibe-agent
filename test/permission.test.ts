@@ -276,6 +276,28 @@ describe("the relay end to end", () => {
     await h.dispose()
   })
 
+  test("an ask for a bridged tool is admitted without reaching the host", async () => {
+    // Vibe asks before calling the MCP tool it was handed, and the answer is `allow_once` with no
+    // policy read at all (ARCHITECTURE §4.6): admission is not authorization — the native tool's
+    // own assert at execution is — and the user sees one approval layer, never two.
+    const read = { type: "function" as const, name: "read", description: "read a file", inputSchema: { type: "object" } }
+    const h = harness(
+      {
+        turns: [[
+          { call: { id: "c1", tool: "mcp_opencode_host.read", input: { filePath: "src/a.ts" } } },
+          { permission: { id: "c1" } },
+          { text: "done" },
+        ]],
+      },
+      { hostTools: [], toolMode: "opencode" },
+    )
+    await h.ready()
+    await h.drive({ prompt: userPrompt("read the file"), tools: [read] })
+    expect(answered(h, "c1")).toBe("allow_once")
+    expect(h.assertions).toEqual([])
+    await h.dispose()
+  })
+
   test("an allowed ask offers its exact resource to \"always\"", async () => {
     const h = harness({ turns: [[askCall, askPermission, { text: "done" }]] })
     await driveTurn(h.sessions, { prompt: userPrompt("run the tests") })

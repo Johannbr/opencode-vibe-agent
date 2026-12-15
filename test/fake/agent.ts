@@ -554,7 +554,18 @@ interface Script {
 }
 
 /** The only environment names this file ever records. */
-const LOGGED_ENV = ["MISTRAL_API_KEY", "VIBE_HOME", "PATH"] as const
+const LOGGED_ENV = [
+  "MISTRAL_API_KEY",
+  "VIBE_HOME",
+  "PATH",
+  // The levers `"opencode"` mode sets on the real child (ARCHITECTURE §4.6).
+  "VIBE_ENABLED_TOOLS",
+  "VIBE_DISABLED_TOOLS",
+  "VIBE_ENABLE_SUBAGENTS",
+  "VIBE_ENABLE_BACKGROUND_PROCESSES",
+  "VIBE_ENABLE_CONNECTORS",
+  "VIBE_DISABLED_SKILLS",
+] as const
 
 const [scriptArg, logArg, stateArg] = process.argv.slice(2)
 if (!scriptArg || !logArg || !stateArg) {

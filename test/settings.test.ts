@@ -61,6 +61,7 @@ describe("a settings file", () => {
       prestart: false,
       containment: "taskkill",
       hostTools: ["subagent"],
+      toolMode: "vibe",
       bridgeBinary: "/usr/local/bin/node",
       allowPayg: true,
       idleTimeout: 5,
@@ -73,6 +74,8 @@ describe("a settings file", () => {
     expect(parsed.settings.prestart).toBe(false)
     expect(parsed.settings.containment).toBe("taskkill")
     expect(parsed.settings.hostTools).toEqual(["subagent"])
+    // Which tools the process runs with (ARCHITECTURE §4.6), kept as written.
+    expect(parsed.settings.toolMode).toBe("vibe")
     expect(parsed.settings.bridgeBinary).toBe("/usr/local/bin/node")
     // The billing switch (§5) is a setting like the rest now that it has a meaning.
     expect(parsed.settings.allowPayg).toBe(true)
@@ -157,7 +160,10 @@ describe("a settings file", () => {
     ['{ "binary": 7 }', '"binary" must be a non-empty string, so it is ignored'],
     ['{ "args": ["--x", 1] }', '"args" must be an array of strings, so it is ignored'],
     ['{ "bridgeBinary": false }', '"bridgeBinary" must be a non-empty string, so it is ignored'],
-    ['{ "hostTools": ["bash"] }', '"hostTools" is not usable: "bash"'],
+    // `"vibe"` mode is the one where a host name Vibe already has can never be bridged; the
+    // default mode bridges it, so the refusal has to name the mode it applies to.
+    ['{ "toolMode": "vibe", "hostTools": ["bash"] }', '"hostTools" is not usable: "bash"'],
+    ['{ "toolMode": "fast" }', '"toolMode" must be "opencode" or "vibe", so it is ignored'],
     ['{ "hostTools": "subagent" }', '"hostTools" must be null or an array of host tool names, so it is ignored'],
     ['{ "idleTimeout": -1 }', '"idleTimeout" must be a number of minutes or false, so it is ignored'],
     ['{ "idleTimeout": "5" }', '"idleTimeout" must be a number of minutes or false, so it is ignored'],
@@ -166,6 +172,16 @@ describe("a settings file", () => {
     const parsed = parseSettings(text)
     expect(parsed.warnings).toHaveLength(1)
     expect(parsed.warnings[0]).toContain(expected)
+  })
+
+  test("`hostTools` is judged against the mode the file declares, whatever order it writes them", () => {
+    // The mode is a fact about every entry, not about the line it happens to precede, so it is
+    // read before the loop: `bash` is a legal bridge in the default mode and never in `"vibe"`.
+    expect(parseSettings('{ "hostTools": ["bash"], "toolMode": "vibe" }').warnings).toEqual([
+      '"hostTools" is not usable: "bash" in `hostTools` is never bridged: Vibe already has a native tool for it, ' +
+        "and the delegation tool you may mean is `subagent`",
+    ])
+    expect(parseSettings('{ "hostTools": ["bash"] }').warnings).toEqual([])
   })
 
   test("a bad value does not take the good ones with it", () => {
@@ -288,6 +304,32 @@ describe("what outranks what", () => {
 
   test("an absent file-only option says nothing", () => {
     expect(resolveOptions({ pluginOptions: {}, file: parseSettings("{}"), path }).warnings).toEqual([])
+  })
+
+  test("`toolMode` works from either place, and the file wins", () => {
+    const option = resolveOptions({ pluginOptions: { toolMode: "vibe" }, file: parseSettings("{ }"), path })
+    expect(option.settings.toolMode).toBe("vibe")
+    expect(option.warnings).toEqual([])
+    const both = resolveOptions({
+      pluginOptions: { toolMode: "vibe" },
+      file: parseSettings('{ "toolMode": "opencode" }'),
+      path,
+    })
+    expect(both.settings.toolMode).toBe("opencode")
+  })
+
+  test("a `toolMode` option that is no mode is one warning, and sets nothing", () => {
+    const resolved = resolveOptions({ pluginOptions: { toolMode: "fast" }, file: parseSettings("{ }"), path })
+    expect(resolved.settings.toolMode).toBeUndefined()
+    expect(resolved.warnings).toEqual([
+      'vibe-agent: the plugin option "toolMode" must be "opencode" or "vibe", so it is ignored',
+    ])
+  })
+
+  test("a null `toolMode` option is no value, not a bad one", () => {
+    const resolved = resolveOptions({ pluginOptions: { toolMode: null }, file: parseSettings("{ }"), path })
+    expect(resolved.settings.toolMode).toBeUndefined()
+    expect(resolved.warnings).toEqual([])
   })
 
   test("`idleTimeout` works from either place, and the file wins", () => {

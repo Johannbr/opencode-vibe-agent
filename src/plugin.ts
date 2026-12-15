@@ -24,6 +24,7 @@ import {
   AGENT_HEADER,
   commandText,
   DEFAULT_APPROVAL_MODE,
+  DEFAULT_TOOL_MODE,
   decideHostTools,
   INBOX_EVENTS,
   KIND_HEADER,
@@ -42,6 +43,7 @@ import {
   CONTAINMENT_REFUSAL,
   isContainment,
   isPrestart,
+  toolModeEnv,
   type HostToolsDecision,
 } from "./config.ts"
 import {
@@ -134,11 +136,11 @@ export default Plugin.define({
   effect: (ctx) =>
     Effect.gen(function* () {
       const options = ctx.options as Record<string, unknown>
-      const env = process.env
+      const baseEnv = process.env
       // The plugin's own file (§3.12), read before any option is judged: it outranks the
       // options for everything it sets, and `containment`/`allowPayg` come from nowhere
       // else, because a cloned project's `opencode.json` can carry plugin options.
-      const settingsFile = settingsPath(env)
+      const settingsFile = settingsPath(baseEnv)
       const file = readSettings(settingsFile)
       // This process's own log file (§3.11). Every line below goes to stderr and to it, with
       // the instant and the pid: the host does not record a plugin's stderr, so a line a
@@ -232,6 +234,15 @@ export default Plugin.define({
             "and a child orphaned by a host crash is not cleaned up",
         )
       }
+      // Which tool set this instance runs (ARCHITECTURE §4.6): absent is `"opencode"`, and one
+      // child serves one mode, because the environment below is fixed at spawn. There is no
+      // implicit fallback — a mode that cannot start refuses its turns and says which mode to
+      // use instead.
+      const toolMode = merged.settings.toolMode ?? DEFAULT_TOOL_MODE
+      // What `"opencode"` mode changes about the child (spike Q1/Q2), merged on the one
+      // environment every child of this activation is spawned with: a session, the spare and a
+      // discovery child all carry it. `"vibe"` mode gets the user's own environment untouched.
+      const env = toolModeEnv(toolMode, baseEnv)
 
       // The host's storage domain is Effect-based; the session registry is plain
       // promises, so this is the one adapter between them.
@@ -262,7 +273,7 @@ export default Plugin.define({
       // The host-tool bridge (ARCHITECTURE §4.6): on by default, off for `null` and `[]`.
       // An explicit array is an allowlist; absent is automatic, and automatic means the
       // empty array — the session advertises what each request actually carried.
-      const decision = decideHostTools(merged.settings.hostTools)
+      const decision = decideHostTools(merged.settings.hostTools, toolMode)
       const wiring = wireBridge(
         decision,
         decision.mode === "off" ? undefined : bridgeBinaryOption(merged.settings.bridgeBinary, env),
@@ -270,6 +281,11 @@ export default Plugin.define({
       )
       if (wiring.disabled !== undefined) notifier.notify("warning", wiring.disabled)
       const bridge = wiring.bridge
+      // Why `"opencode"` mode would have no tools at all (§4.6). Its turns all refuse on this,
+      // so the sentence has to name the cause the operator can act on; a listener that cannot
+      // bind is left to the session's own hello check, because activation learns that after the
+      // registry exists.
+      const bridgeCause = toolMode === "opencode" ? bridgeUnavailable(decision, wiring) : undefined
       const hostTools =
         bridge === undefined ? undefined : decision.mode === "allow" ? [...decision.tools] : []
       // The question surface (§4.7). It is this host's own form API, not a second
@@ -346,6 +362,10 @@ export default Plugin.define({
           ctx.permission.assert(input as unknown as Parameters<typeof ctx.permission.assert>[0]),
         ...(hostTools === undefined ? undefined : { hostTools }),
         ...(bridge === undefined ? undefined : { bridge }),
+        // Which tools every session of this instance runs with, and — in `"opencode"` mode only —
+        // why there is no bridge to serve them (§4.6).
+        toolMode,
+        bridgeUnavailable: bridgeCause,
         forms,
         containment,
         // The permission surface, used only to reject the one request an unattended ask
@@ -1462,6 +1482,22 @@ export function wireBridge(
     }
   }
   return { bridge: { binary, script } }
+}
+
+/**
+ * Why `"opencode"` mode has no bridge to serve its tools, or `undefined` when it has one. Every
+ * tool of that mode is a bridged one, so a bridge that is off is a session with no tools at all,
+ * and the refusal sentence has to say which of the two configured it (§4.6, §3.12).
+ */
+export function bridgeUnavailable(
+  decision: HostToolsDecision,
+  wiring: ReturnType<typeof wireBridge>,
+): string | undefined {
+  if (decision.mode === "off") return 'the "hostTools" option turns the bridge off'
+  if (wiring.bridge === undefined) {
+    return "no JavaScript runtime was found to run it; set the plugin option `bridgeBinary`, or put `node` on PATH"
+  }
+  return undefined
 }
 
 /**

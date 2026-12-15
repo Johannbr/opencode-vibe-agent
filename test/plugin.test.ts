@@ -46,6 +46,7 @@ import {
   vetRetry,
   warmAfterRefresh,
   wireBridge,
+  bridgeUnavailable,
   type CommandDomain,
   type CommandEntry,
   type CommandSubmission,
@@ -1019,6 +1020,31 @@ describe("the host-tool wiring", () => {
     const wiring = wireBridge({ mode: "allow", tools: ["todowrite"] }, undefined, SCRIPT)
     expect(wiring.bridge).toBeUndefined()
     expect(wiring.disabled).toContain("hostTools.disabled")
+  })
+
+  test("`opencode` mode refuses on the cause, and a wired bridge has none", () => {
+    // Every tool of that mode is a bridged one, so a bridge that is off is a session with no
+    // tools at all: the refusal names whichever of the two configured it (ARCHITECTURE §4.6).
+    expect(bridgeUnavailable({ mode: "off" }, wireBridge({ mode: "off" }, undefined, SCRIPT))).toBe(
+      'the "hostTools" option turns the bridge off',
+    )
+    expect(bridgeUnavailable({ mode: "default" }, wireBridge({ mode: "default" }, undefined, SCRIPT))).toBe(
+      "no JavaScript runtime was found to run it; set the plugin option `bridgeBinary`, or put `node` on PATH",
+    )
+    expect(bridgeUnavailable({ mode: "default" }, wireBridge({ mode: "default" }, "C:/node/node.exe", SCRIPT))).toBeUndefined()
+  })
+})
+
+describe("the tool mode reaches the child", () => {
+  test("activation builds one environment for the mode, and hands it to every spawn", () => {
+    // The merge lives in one const, so a session, the spare and a discovery child cannot run
+    // with different levers; the env is built from the setting, never from a literal.
+    const source = readFileSync(new URL("../src/plugin.ts", import.meta.url), "utf8").replace(/\s+/g, " ")
+    expect(source).toContain("const toolMode = merged.settings.toolMode ?? DEFAULT_TOOL_MODE")
+    expect(source).toContain("const env = toolModeEnv(toolMode, baseEnv)")
+    expect(source).toContain("launcher: { binary, args, env, containment }")
+    // The registry is told which mode it serves, so what it advertises and steers follows it.
+    expect(source).toContain("toolMode, bridgeUnavailable: bridgeCause,")
   })
 })
 

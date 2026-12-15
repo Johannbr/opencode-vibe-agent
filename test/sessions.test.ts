@@ -3159,6 +3159,33 @@ describe("session control", () => {
     await h.dispose()
   })
 
+  test("an `opencode` mode child carries the six levers, and a `vibe` mode child carries none", async () => {
+    // The harness runs the environment activation builds for the mode (ARCHITECTURE §4.6), so
+    // this is what `vibe-acp` actually starts with: the levers are the child's, not the plugin's.
+    const open = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await open.ready()
+    await driveTurn(open.sessions, { prompt: userPrompt("one") })
+    const env = open.childEnv()
+    for (const name of [
+      "VIBE_ENABLED_TOOLS",
+      "VIBE_DISABLED_TOOLS",
+      "VIBE_ENABLE_SUBAGENTS",
+      "VIBE_ENABLE_BACKGROUND_PROCESSES",
+      "VIBE_ENABLE_CONNECTORS",
+      "VIBE_DISABLED_SKILLS",
+    ]) {
+      expect(env[name]).toBe("set")
+    }
+    // The one lever that would remove the bridge too is never set.
+    expect(env.VIBE_ENABLE_MCP).toBeUndefined()
+    await open.dispose()
+
+    const vibe = harness({ turns: [[{ text: "a" }]] })
+    await driveTurn(vibe.sessions, { prompt: userPrompt("one") })
+    expect(vibe.childEnv().VIBE_ENABLED_TOOLS).toBeNull()
+    await vibe.dispose()
+  })
+
   test("a directory that is not local and existing is refused before the spawn", async () => {
     const h = harness({ turns: [] }, { directory: async () => "relative/nowhere" })
     const result = await h.settle({ prompt: userPrompt("one") })

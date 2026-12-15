@@ -34,7 +34,8 @@ import {
   ROUTE_HEADER,
   SESSION_HEADER,
   STORAGE_SESSION,
-  TOOL_STEERS,
+  toolSteer,
+  type ToolMode,
 } from "../src/config.ts"
 import { bridgeEndpoint } from "../src/acp/bridge.ts"
 import { bridgeBinaryOption } from "../src/plugin.ts"
@@ -158,8 +159,9 @@ function parkInjected(h: Harness): number {
 async function advertised(
   hostTools: readonly string[],
   tools: LanguageModelV3CallOptions["tools"] = PASSED,
+  toolMode?: ToolMode,
 ): Promise<{ h: Harness; names: string[] }> {
-  const h = harness({ turns: [[{ text: "a" }]] }, { hostTools })
+  const h = harness({ turns: [[{ text: "a" }]] }, toolMode === undefined ? { hostTools } : { hostTools, toolMode })
   await h.ready()
   await h.drive({ prompt: userPrompt("one"), tools })
   // SAFETY: the fake logs `tools` as the names it was offered, so this is that array.
@@ -171,8 +173,11 @@ async function advertised(
  * The descriptions the bridge offered Vibe for one request, as the fake logged them for
  * `tools/list`: the harness driven once with `tools`, name → description.
  */
-async function descriptions(tools: LanguageModelV3CallOptions["tools"]): Promise<Record<string, string>> {
-  const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [] })
+async function descriptions(
+  tools: LanguageModelV3CallOptions["tools"],
+  toolMode?: ToolMode,
+): Promise<Record<string, string>> {
+  const h = harness({ turns: [[{ text: "a" }]] }, toolMode === undefined ? { hostTools: [] } : { hostTools: [], toolMode })
   await h.ready()
   await h.drive({ prompt: userPrompt("one"), tools })
   // SAFETY: the fake logs the descriptions it was handed, name → description.
@@ -293,26 +298,38 @@ async function restarted(storage: MemoryStorage): Promise<Harness> {
 
 describe("the hostTools option", () => {
   test("absent is the default, null and an empty array are off", () => {
-    expect(decideHostTools(undefined)).toEqual({ mode: "default" })
-    expect(decideHostTools(null)).toEqual({ mode: "off" })
-    expect(decideHostTools([])).toEqual({ mode: "off" })
+    expect(decideHostTools(undefined, "vibe")).toEqual({ mode: "default" })
+    expect(decideHostTools(null, "vibe")).toEqual({ mode: "off" })
+    expect(decideHostTools([], "vibe")).toEqual({ mode: "off" })
   })
 
   test("an explicit array is a deduped allowlist", () => {
-    expect(decideHostTools(["subagent"])).toEqual({ mode: "allow", tools: ["subagent"] })
-    expect(decideHostTools(["subagent", "subagent"])).toEqual({ mode: "allow", tools: ["subagent"] })
-    expect(decideHostTools(["todowrite"])).toEqual({ mode: "allow", tools: ["todowrite"] })
+    expect(decideHostTools(["subagent"], "vibe")).toEqual({ mode: "allow", tools: ["subagent"] })
+    expect(decideHostTools(["subagent", "subagent"], "vibe")).toEqual({ mode: "allow", tools: ["subagent"] })
+    expect(decideHostTools(["todowrite"], "vibe")).toEqual({ mode: "allow", tools: ["todowrite"] })
   })
 
-  test("a native duplicate can never be bridged, so naming one fails activation", () => {
-    expect(() => decideHostTools(["bash"])).toThrow(/never bridged/)
-    expect(() => decideHostTools(["subagent", "task"])).toThrow(/never bridged/)
+  test("a native duplicate can never be bridged in vibe mode, so naming one fails activation", () => {
+    expect(() => decideHostTools(["bash"], "vibe")).toThrow(/never bridged/)
+    expect(() => decideHostTools(["subagent", "task"], "vibe")).toThrow(/never bridged/)
+  })
+
+  test("glob and list are bridged in either mode: Vibe has no equivalent", () => {
+    // Vibe's `grep` matches inside files and its shell can list a directory, but neither is a
+    // glob tool, so the host's own are the only ones a model can call.
+    expect(decideHostTools(["glob", "list"], "vibe")).toEqual({ mode: "allow", tools: ["glob", "list"] })
+  })
+
+  test("opencode mode bridges a name Vibe has natively, so only the host's version is left", () => {
+    // The child environment empties Vibe's own catalogue, so `bash` is not a duplicate there:
+    // it is the only shell the session can call.
+    expect(decideHostTools(["bash", "read"], "opencode")).toEqual({ mode: "allow", tools: ["bash", "read"] })
   })
 
   test("a value that is not an array is refused", () => {
-    expect(() => decideHostTools("subagent")).toThrow(/must be an array/)
-    expect(() => decideHostTools([""])).toThrow(/non-empty string/)
-    expect(() => decideHostTools([7])).toThrow(/non-empty string/)
+    expect(() => decideHostTools("subagent", "vibe")).toThrow(/must be an array/)
+    expect(() => decideHostTools([""], "vibe")).toThrow(/non-empty string/)
+    expect(() => decideHostTools([7], "vibe")).toThrow(/non-empty string/)
   })
 })
 
@@ -554,7 +571,8 @@ describe("the bridge attach", () => {
 
   test("OpenCode 2.4.3's real tool list is advertised as exactly what Vibe has no native tool for", async () => {
     // The names a live 2.4.3 host passed the provider, in its order. `shell` is its
-    // renamed shell tool and Vibe has its own; `execute` is Code Mode, which runs
+    // renamed shell tool and Vibe has its own; `glob` is bridged because Vibe has no glob tool
+    // at all (its `grep` and its shell cover neither); `execute` is Code Mode, which runs
     // JavaScript against a tool catalog, and Vibe has no counterpart for it.
     const received: LanguageModelV3CallOptions["tools"] = [
       "edit",
@@ -576,7 +594,7 @@ describe("the bridge attach", () => {
       inputSchema: { type: "object" },
     }))
     const { h, names } = await advertised([], received)
-    expect(names).toEqual(["question", "skill", "subagent", "execute"])
+    expect(names).toEqual(["glob", "question", "skill", "subagent", "execute"])
     await h.dispose()
   })
 
@@ -595,10 +613,11 @@ describe("the bridge attach", () => {
       { type: "function" as const, name: "codesearch", description: "search the codebase", inputSchema: { type: "object" } },
     ])
     // The closed mapping: exactly the four steered tools, nothing else.
-    expect(Object.keys(TOOL_STEERS).sort()).toEqual(["question", "skill", "subagent", "todowrite"])
-    expect(described.todowrite!.startsWith(TOOL_STEERS.todowrite!)).toBe(true)
-    expect(described.question!.startsWith(TOOL_STEERS.question!)).toBe(true)
-    expect(described.skill!.startsWith(TOOL_STEERS.skill!)).toBe(true)
+    expect(["question", "skill", "subagent", "todowrite"].every((name) => toolSteer(name, "vibe") !== undefined)).toBe(true)
+    expect(toolSteer("codesearch", "vibe")).toBeUndefined()
+    expect(described.todowrite!.startsWith(toolSteer("todowrite", "vibe")!)).toBe(true)
+    expect(described.question!.startsWith(toolSteer("question", "vibe")!)).toBe(true)
+    expect(described.skill!.startsWith(toolSteer("skill", "vibe")!)).toBe(true)
     // The host's own words survive behind the steer, and an unrelated tool is untouched.
     expect(described.todowrite).toContain("Replace the todo list")
     expect(described.codesearch).toBe("search the codebase")
@@ -610,11 +629,11 @@ describe("the bridge attach", () => {
     // for up to 5 minutes because nothing told it the result only arrives after its
     // turn ends. The exact composition is asserted: steer, one space, then the host's
     // own description.
-    expect(described.subagent).toBe(`${TOOL_STEERS.subagent!} ${PASSED_TOOLS[0]!.description!}`)
+    expect(described.subagent).toBe(`${toolSteer("subagent", "vibe")!} ${PASSED_TOOLS[0]!.description!}`)
   })
 
   test("the subagent steer takes one decision path: call at once, look the id up only after the error", () => {
-    const steer = TOOL_STEERS.subagent!
+    const steer = toolSteer("subagent", "vibe")!
     // The background rule survives: it is the reason this steer exists at all.
     expect(steer).toContain("runs in the background")
     expect(steer).toContain("Do not wait or poll for it")
@@ -645,8 +664,8 @@ describe("the bridge attach", () => {
   test("the skill steer says the skills listed in the instructions load through it", () => {
     // Live: a parent believed a skill listed in OpenCode's instructions was not available
     // to it, because its own registry had no such id. The steer is where it reads otherwise.
-    expect(TOOL_STEERS.skill).toContain("listed in these instructions")
-    expect(TOOL_STEERS.skill).toContain("your own list does not carry")
+    expect(toolSteer("skill", "vibe")).toContain("listed in these instructions")
+    expect(toolSteer("skill", "vibe")).toContain("your own list does not carry")
   })
 
   test("a request whose tools carry no `subagent` says so once per session", async () => {
@@ -1585,6 +1604,138 @@ describe("a parked bridged call", () => {
     await waitFor(() => (h.entries("mcp-result").length > 1 ? true : undefined))
     expect(mcpResult(h, 1).content[0]!.text).toContain("ses_9")
     expect(h.sessions.parkCount).toBe(0)
+    await h.dispose()
+  })
+})
+
+/**
+ * `"opencode"` mode (ARCHITECTURE §4.6): the child environment switches Vibe's own tools off, so
+ * every host tool is bridged, the note names them for a model that cannot discover a deferred one,
+ * and a bridge that cannot serve them refuses the turn instead of running a session with no tools.
+ */
+describe("the opencode tool mode", () => {
+  /** An OpenCode tool as a request carries it. */
+  const tool = (name: string): LanguageModelV3FunctionTool => ({
+    type: "function" as const,
+    name,
+    description: `the ${name} tool`,
+    inputSchema: { type: "object" },
+  })
+  /** The names a live OpenCode 2.4.3 host passed the provider, in its order. */
+  const LIVE = [
+    "edit",
+    "glob",
+    "grep",
+    "question",
+    "read",
+    "shell",
+    "skill",
+    "subagent",
+    "webfetch",
+    "websearch",
+    "write",
+    "execute",
+  ] as const
+
+  test("every host tool is advertised, because none of Vibe's own is left in that child", async () => {
+    const { h, names } = await advertised([], LIVE.map(tool), "opencode")
+    // The same request `"vibe"` mode filters down to five names: here nothing duplicates
+    // anything, so the model gets the host's whole list.
+    expect(names).toEqual([...LIVE])
+    await h.dispose()
+  })
+
+  test("the only steer left is the one a background child needs", async () => {
+    const described = await descriptions([...LIVE.map(tool), tool("todowrite")], "opencode")
+    // No second tool to choose between: Vibe's `todo`, `ask_user_question` and `skill` are off,
+    // so a sentence pointing at one would name a tool the model cannot call.
+    expect(described.todowrite).toBe("the todowrite tool")
+    expect(described.skill).toBe("the skill tool")
+    expect(described.question).toBe("the question tool")
+    // The background rule stays, without the wait tool that mode switched off.
+    expect(described.subagent).toBe(`${toolSteer("subagent", "opencode")!} ${tool("subagent").description!}`)
+  })
+
+  const NOTE = (names: string, shell: string, tail: string) =>
+    "This block's tools and skills are OpenCode's: every tool you have is one of these, called by its exact " +
+    `name — ${names}. Never sleep or poll.${shell} After starting background work, end the turn: the result ` +
+    `arrives as a new message.${tail}`
+
+  test.each([
+    [
+      "read and shell",
+      ["read", "shell"],
+      NOTE(
+        "mcp_opencode_host.read, mcp_opencode_host.shell",
+        " For a long command use mcp_opencode_host.shell, which OpenCode moves to the background.",
+        "",
+      ),
+    ],
+    [
+      "read only",
+      ["read"],
+      // `shell` is not advertised, so the note does not send the model to it.
+      NOTE("mcp_opencode_host.read", "", ""),
+    ],
+  ])("the seed's note names what is advertised: %s", async (_what, names, note) => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await h.ready()
+    await h.drive({ prompt: systemPrompt(SYSTEM, "hello"), tools: names.map(tool) })
+    expect(h.prompts()).toEqual([seed(`${IDENTITY}
+${note}
+${SYSTEM}`)])
+    await h.dispose()
+  })
+
+  test("the note names the bundled skill when this activation registered it", async () => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await h.ready()
+    h.sessions.skillRegistered("vibe-agent-host-tools")
+    await h.drive({ prompt: systemPrompt(SYSTEM, "hello"), tools: [tool("read")] })
+    const note = NOTE(
+      "mcp_opencode_host.read",
+      "",
+      " Load a listed skill with mcp_opencode_host.skill; read vibe-agent-host-tools before delegating, asking, " +
+        "or tracking todos.",
+    )
+    expect(h.prompts()).toEqual([seed(`${IDENTITY}
+${note}
+${SYSTEM}`)])
+    await h.dispose()
+  })
+
+  test("a turn with no bridge is refused before a child is spawned", async () => {
+    const h = harness({ turns: [] }, { toolMode: "opencode" })
+    const result = await h.settle({ prompt: userPrompt("one") })
+    const message =
+      'vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (the bridge is not ' +
+      'running). Set "toolMode": "vibe" in vibe-agent.json to use Vibe' + "'s own tools."
+    // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
+    expect((result.error as Error).message).toBe(message)
+    // One sentence, twice: the stream error a user reads and the toast beside it, whose log line
+    // drops the marker the error needs (§3.11).
+    expect(h.notified).toEqual([
+      { level: "error", message, options: { line: message.replace(/^vibe-agent: /, "") } },
+    ])
+    expect(h.entries("start")).toHaveLength(0)
+    expect(h.prompts()).toHaveLength(0)
+    await h.dispose()
+  })
+
+  test("a bridge that never says hello refuses the turn once the grace is spent", async () => {
+    // The script is not there, so the bridge binds and nothing ever connects to it — the shape a
+    // Vibe whose MCP client cannot start leaves behind.
+    const h = harness(
+      { turns: [] },
+      { hostTools: [], toolMode: "opencode", bridgeScript: join(tmpdir(), "vibe-agent-no-bridge.mjs") },
+    )
+    const result = await h.settle({ prompt: userPrompt("one") })
+    // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
+    const message = (result.error as Error).message
+    expect(message).toContain("the bridge did not say hello after `session/new`")
+    // The one sentence reaches the toast as well as the stream (§3.11).
+    expect(h.notified.filter((entry) => entry.level === "error").map((entry) => entry.message)).toEqual([message])
+    expect(h.prompts()).toHaveLength(0)
     await h.dispose()
   })
 })
