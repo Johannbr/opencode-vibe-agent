@@ -973,19 +973,23 @@ that reaches Vibe normally. A continuation that also carries a user message the 
 resolves the park and then sends that message to Vibe within the same request, once the running turn has settled. A request
 whose last message answers a host call that is no longer parked is a late result:
 it is discarded with an `abandoned` finish and never replayed. A park leaves the registry the moment its continuation
-resolves it or it is abandoned, so the registry holds only injected parks and never grows without bound. One park may be
-outstanding per turn: a second bridged call while one is still parked is refused with an `isError` result, because
-a second host-call would be emitted after the first finish, a stream shape the host is not promised to consume; once the
-first park resolves, a later call in the same turn is parked and served normally.
+resolves it or it is abandoned, so the registry holds only live parks — waiting or injected — and never grows without
+bound. One park may be outstanding per turn: a second bridged call while one is still waiting or parked is refused with
+an `isError` result, because a second host-call would be emitted after the first finish, a stream shape the host is not
+promised to consume; once the first park resolves, a later call in the same turn is parked and served normally.
 
 The provider stream that carried the injection ends at the park: the request's stream is closed at the injected
 `finish` whose reason is `tool-calls`, and the turn keeps running detached inside `session/prompt` instead of holding
-that stream open. Holding it open deadlocks, because the host ends the step only when the stream closes, the stream
-waits on the ACP turn, the turn waits on the MCP call, and that call waits on a continuation the closed step has not
-been asked for yet. Events the detached turn emits between the hand-off and the continuation are dropped; the
-continuation request's stream becomes the sink. What the turn had already used travels with the parked `finish`, and the
-turn's real finish on the continuation carries only what ran after the park (§3.6), so each request's stream is well
-formed on its own. With no continuation the park is bounded by the abandonment paths below, never by another timer.
+that stream open. A park first waits for every native call the step has already announced but not settled: a
+provider-executed call whose result never reached the stream that announced it is a step the host refuses, and that
+result would arrive in a later step for a call that step never saw. The wait ends the moment the last such call reaches
+its terminal update, and an interrupt during it abandons the park without a host call. Holding the stream open beyond
+that wait deadlocks, because the host ends the step only when the stream closes, the stream waits on the ACP turn, the
+turn waits on the MCP call, and that call waits on a continuation the closed step has not been asked for yet. Events
+the detached turn emits between the hand-off and the continuation are dropped; the continuation request's stream
+becomes the sink. What the turn had already used travels with the parked `finish`, and the turn's real finish on the
+continuation carries only what ran after the park (§3.6), so each request's stream is well formed on its own. With no
+continuation the park is bounded by the abandonment paths below, never by another timer.
 
 A policy `ask` cannot approve a bridged tool. The ask is raised while the host executes the call a park injected, on
 the step whose stream the plugin closed at the park, and the parked `tools/call` carries Vibe's fixed 60 s bound as
