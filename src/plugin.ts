@@ -545,12 +545,13 @@ export default Plugin.define({
           ),
       )
 
-      // With the bridge up, a `permission.asked` for one of our bridged calls is
-      // unattended by definition (a Vibe-hosted session has no OpenCode UI), so
-      // it is rejected as soon as it is published and the park fails with the
-      // diagnostic (ARCHITECTURE §4.6). With the bridge off — the option off, no
-      // runtime, or a listener that could not bind — nothing subscribes and no
-      // ask is ever touched.
+      // With the bridge up, an ask for one of our bridged calls means one thing per
+      // mode (ARCHITECTURE §4.6). In `"vibe"` mode a Vibe-hosted session has no
+      // OpenCode UI, so the ask is rejected as soon as it is published and the park
+      // fails with the diagnostic; in `"opencode"` mode it is left to OpenCode's own
+      // dock, and the hybrid subscription below reads the answer. With the bridge off
+      // — the option off, no runtime, or a listener that could not bind — nothing
+      // subscribes and no ask is ever touched.
       if (hostBridge) {
         yield* Effect.forkScoped(
           ctx.event
@@ -596,8 +597,9 @@ export default Plugin.define({
             .pipe(
               Stream.runForEach((event) =>
                 Effect.promise(async () => {
-                  // SAFETY: the subscription names its three types, and this reads the fields
-                  // each of them is declared to carry; anything missing is skipped below.
+                  // SAFETY: the subscription names its three types, so the fields this reads
+                  // are the ones each declares, and a missing one is skipped below. `content`
+                  // is narrowed to an array first; `error` is trusted as the cast has it.
                   const data = (event as {
                     data?: {
                       id?: string
@@ -609,22 +611,33 @@ export default Plugin.define({
                     }
                   }).data
                   if (data?.sessionID === undefined) return
-                  if (event.type === "permission.replied") {
-                    if (data.requestID === undefined || data.reply === undefined) return
-                    sessions.permissionReplied({
+                  // A handler that throws must not end the subscription: every call after it
+                  // would settle nowhere, and nothing would say why.
+                  try {
+                    if (event.type === "permission.replied") {
+                      if (data.requestID === undefined || data.reply === undefined) return
+                      sessions.permissionReplied({
+                        sessionID: data.sessionID,
+                        requestID: data.requestID,
+                        reply: data.reply,
+                      })
+                      return
+                    }
+                    if (data.id === undefined) return
+                    sessions.toolSettled({
                       sessionID: data.sessionID,
-                      requestID: data.requestID,
-                      reply: data.reply,
+                      toolCallId: data.id,
+                      content: Array.isArray(data.content) ? data.content : undefined,
+                      error: data.error,
                     })
-                    return
+                  } catch (error) {
+                    notifier.notify(
+                      "error",
+                      `vibe-agent: the ${event.type} event for the bridged call ` +
+                        `${data.id ?? data.requestID ?? "unknown"} could not be handled ` +
+                        `(${sanitize(error, 200)}), so its outcome may be lost.`,
+                    )
                   }
-                  if (data.id === undefined) return
-                  sessions.toolSettled({
-                    sessionID: data.sessionID,
-                    toolCallId: data.id,
-                    content: data.content,
-                    error: data.error,
-                  })
                 }),
               ),
               Effect.catchCause(() => Effect.void),
