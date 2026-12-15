@@ -340,11 +340,12 @@ export function toolSteer(name: string, mode: ToolMode): string | undefined {
  * What a `hostTools` option means (ARCHITECTURE §4.6): absent is the default, which
  * is on; `null` and `[]` are the explicit off switch; an array is an allowlist. In
  * `"vibe"` mode a name that Vibe already has natively can never be bridged, so naming
- * one is a configuration error and fails activation — a narrowing typo cannot be
- * detected any more now that the tool set comes from the host, and that is documented.
- * `"opencode"` mode bridges those names like every other one, so nothing is refused
- * there. The list itself is mode-independent, which is what lets one settings file be
- * read before the mode that judges it.
+ * one is refused here — a narrowing typo cannot be detected any more now that the tool
+ * set comes from the host, and that is documented. `"opencode"` mode bridges those names
+ * like every other one, so only a malformed value is refused there. The refusal is a
+ * throw so the rule lives in one place; activation reports it as one warning and reads the
+ * key as absent (§3.12), never as a failed start. The list itself is mode-independent,
+ * which is what lets one settings file be read before the mode that judges it.
  */
 export type HostToolsDecision =
   | { readonly mode: "default" }

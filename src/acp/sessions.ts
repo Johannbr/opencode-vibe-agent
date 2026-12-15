@@ -4874,10 +4874,11 @@ export class Sessions {
 
   /**
    * Whether this call is one `"opencode"` mode has no place for: any native Vibe tool but
-   * the two meta tools, a denial or a success alike. A bridged name never reaches here.
+   * the two meta tools, a denial or a success alike. A bridged name is never one, so the
+   * ask path can judge a call before `track` has told the two apart.
    */
   private isStray(tool: string): boolean {
-    return this.mode === "opencode" && !OPENCODE_META_TOOLS.has(tool)
+    return this.mode === "opencode" && !OPENCODE_META_TOOLS.has(tool) && !this.isBridged(tool)
   }
 
   /**
@@ -5106,6 +5107,16 @@ export class Sessions {
     // A request consumes its announcement: a second ask for the same call can
     // never be mapped again.
     if (call) call.consumed = true
+    // A native tool asking in `"opencode"` mode is the configuration error a call that ran
+    // is, one step earlier: nothing about it may reach the user's approval flow, and the turn
+    // stops here rather than at the call's terminal update (D4, §4.6). The announcement is
+    // what names the tool, so a bridged or meta call never lands here.
+    if (call !== undefined && this.isStray(call.tool)) {
+      this.note("permission.stray", { sessionID: entry.sessionID, tool: call.tool })
+      if (live.violation === undefined) live.violation = this.refuse(strayAsked(call.tool))
+      void this.fence(live, `native ${call.tool} asked`)
+      return answer(request.options, "rejected")
+    }
     if (mapping.kind === "refuse") {
       this.note("permission.refused", { sessionID: entry.sessionID, reason: mapping.reason })
       return "cancelled"
@@ -5901,6 +5912,9 @@ export class Sessions {
           this.drop(park)
         }
         this.flush(input, entry)
+        // The turn is over, and what it owes is this request's to report: a violation that
+        // landed after its stream closed would otherwise be lost (D4).
+        if (live?.violation !== undefined) throw live.violation
         if (await this.settleCarriers(entry, this.rendered(input, entry), input)) return
         // A late result is answered with nothing; a request that met a detached turn's
         // leftovers is an ordinary turn of its own, now that they have been replayed.
@@ -5957,6 +5971,10 @@ export class Sessions {
         this.inject(waiting, live, entry)
       }
       await live.done
+      // `live.done` resolves whatever the turn ended in, and this request is the stream the
+      // turn's error belongs to: without this throw a stray native call that ran while the
+      // host held the turn reaches only the toast (D4).
+      if (live.violation !== undefined) throw live.violation
       const rendered = this.rendered(input, entry)
       if (await this.settleCarriers(entry, rendered, input)) return
       // A steer the host promoted into the running turn arrives as a user message
@@ -6517,18 +6535,34 @@ function strayDenied(tool: string): string {
 }
 
 /**
+ * Why a native Vibe tool could be there at all in `"opencode"` mode, and the fix that always
+ * works: the denylist the mode sets is what refuses the names it lists, so one that got
+ * through is either a name it does not know — one a newer Vibe added — or a layer above this
+ * plugin putting a tool back. Vibe offers no pre-turn tool list to check (spike Q9), which is
+ * why this travels with both sentences that report one (D4).
+ */
+const STRAY_CAUSE_FIX =
+  "The denylist still holds for " +
+  `every name it lists, so this is a tool name it does not know (a newer Vibe's own) or one a layer above it ` +
+  `put back: an agent profile's enabled_tools, or an enforced organisation/admin config. Remove that override, ` +
+  `or set "toolMode": "vibe" in vibe-agent.json to use Vibe's own tools.`
+
+/**
  * The one sentence a native Vibe call that ran earns in `"opencode"` mode, on the session
- * error and on the toast. The denylist the mode sets is what refuses the names it lists, so
- * a call that ran is either a name it does not know — one a newer Vibe added — or a layer
- * above this plugin putting a tool back; Vibe offers no pre-turn tool list to check
- * (spike Q9), so the sentence names both and the fix that always works.
+ * error and on the toast.
  */
 function strayRan(tool: string): string {
+  return `vibe-agent: Vibe ran its own \`${tool}\` although toolMode is "opencode". ${STRAY_CAUSE_FIX}`
+}
+
+/**
+ * The sentence an ask for one earns: the call never ran, because the ask was answered
+ * rejected without reaching OpenCode's approval flow, and the turn stops on the same cause.
+ */
+function strayAsked(tool: string): string {
   return (
-    `vibe-agent: Vibe ran its own \`${tool}\` although toolMode is "opencode". The denylist still holds for ` +
-    `every name it lists, so this is a tool name it does not know (a newer Vibe's own) or one a layer above it ` +
-    `put back: an agent profile's enabled_tools, or an enforced organisation/admin config. Remove that override, ` +
-    `or set "toolMode": "vibe" in vibe-agent.json to use Vibe's own tools.`
+    `vibe-agent: Vibe asked to run its own \`${tool}\` although toolMode is "opencode"; it was refused and ` +
+    `nothing ran. ${STRAY_CAUSE_FIX}`
   )
 }
 

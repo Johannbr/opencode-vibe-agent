@@ -19,7 +19,15 @@ All notable changes to this project are documented here. The format follows
   session's tools are the ones OpenCode passed that request. `VIBE_ENABLE_MCP` is never set to `false`, because it would
   remove the bridge the mode serves every tool through.
 - **`"vibe"` mode bridges `glob` and `list`.** Vibe has no equivalent for either, so with `hostTools` at its default both
-  are advertised. Nothing else about that mode's tool set changed.
+  are advertised. Nothing else about that mode's tool set changed; `hostTools` is still on there and an explicit list is
+  still an allowlist.
+- **An explicit `hostTools` list is the whole tool set under the new default.** With no `toolMode` set, a list written to
+  add a tool to Vibe's own now narrows the session instead: a tool it does not name cannot be called at all, so a 0.4.x
+  list silently removes `read`, `shell` and the rest. Activation says so in one warning and names `"toolMode": "vibe"`
+  as the way to keep 0.4.x behaviour.
+- **A `hostTools` value the mode cannot use is one warning, not a failed activation.** A name that Vibe already has (in
+  `"vibe"` mode), an entry that is not a string, or a value that is not an array is reported and the key is read as
+  absent, so the rest of the plugin still activates.
 
 ### Added
 

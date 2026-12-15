@@ -45,6 +45,7 @@ import {
   isPrestart,
   toolModeEnv,
   type HostToolsDecision,
+  type ToolMode,
 } from "./config.ts"
 import {
   Sessions,
@@ -275,6 +276,8 @@ export default Plugin.define({
       // An explicit array is an allowlist; absent is automatic, and automatic means the
       // empty array — the session advertises what each request actually carried.
       const decision = decideHostTools(merged.settings.hostTools, toolMode)
+      const narrowing = hostToolsNarrowing(decision, toolMode, merged.settings.toolMode !== undefined)
+      if (narrowing !== undefined) notifier.notify("warning", narrowing)
       const wiring = wireBridge(
         decision,
         decision.mode === "off" ? undefined : bridgeBinaryOption(merged.settings.bridgeBinary, env),
@@ -1572,6 +1575,23 @@ export function bridgeUnavailable(
     return "no JavaScript runtime was found to run it; set the plugin option `bridgeBinary`, or put `node` on PATH"
   }
   return undefined
+}
+
+/**
+ * The warning an explicit `hostTools` list earns while nothing named the mode (§4.6): in
+ * `"opencode"` mode that list is the session's whole tool set, so a list written to add one
+ * tool to Vibe's own — what 0.4.x meant by it — silently takes every other one away.
+ */
+export function hostToolsNarrowing(
+  decision: HostToolsDecision,
+  mode: ToolMode,
+  declared: boolean,
+): string | undefined {
+  if (declared || mode !== "opencode" || decision.mode !== "allow") return undefined
+  return (
+    'hostTools.narrowed an explicit "hostTools" list is now the whole tool set of the default "opencode" mode, ' +
+    'so every tool it does not name cannot be called; set "toolMode": "vibe" to keep 0.4.x behaviour'
+  )
 }
 
 /**

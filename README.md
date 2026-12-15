@@ -272,7 +272,8 @@ normally:
 > for it; end your turn unless your remaining work does not depend on it.
 
 The real result then arrives as a new turn carrying
-`<background-result kind="tool" id="host-N" state="completed" tool="<tool>">…</background-result>`, or `state="error"`.
+`<background-result kind="tool" id="host-N" state="completed" tool="<tool>">…</background-result>`, or one of the other
+states a call can end in: `error`, `rejected` for a decline, and `cancelled` for a call the user stopped.
 OpenCode runs one step at a time, so a second bridged call while one is still running there is refused with a sentence
 naming the call that holds the step; the model is told to end its turn and call again once that result arrives. A long
 command is `shell` with a `timeout` under 45000 ms for the same reason: OpenCode moves the command to the background
@@ -300,6 +301,9 @@ The turn continues, because a wrong guess by the model is not the session's fail
 the turn cannot continue: its part says what happened, and the session ends with an error and a toast reading:
 
 > vibe-agent: Vibe ran its own `bash` although toolMode is "opencode". …
+
+An ask for such a call never reaches the user: the plugin answers it rejected itself, so nothing runs, and the same
+error and toast follow with a sentence saying the ask was refused.
 
 Vibe's discovery and programmatic routes are the exception and stay allowed, because they have no OpenCode equivalent
 and a bridged tool is deferred behind them: `search_tool_functions` and `run_typescript`, the latter including
