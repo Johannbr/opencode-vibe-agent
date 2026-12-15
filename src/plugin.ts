@@ -53,6 +53,7 @@ import {
   type ForkBoundary,
   type HistorySource,
   type SessionStore,
+  type SyntheticMessage,
 } from "./acp/sessions.ts"
 import type { BridgeOptions } from "./acp/bridge.ts"
 import { compactSummary } from "./acp/compaction.ts"
@@ -385,6 +386,18 @@ export default Plugin.define({
                   )
                 },
               },
+              // The one channel a backgrounded bridged call's result reaches Vibe through
+              // (§3.9, §4.6): an inbox item, drained into the request the host builds next.
+              synthetic: (message: SyntheticMessage) =>
+                Effect.runPromise(
+                  ctx.session.synthetic({
+                    sessionID: hostSessionID(message.sessionID),
+                    text: message.text,
+                    description: message.description,
+                    metadata: message.metadata,
+                    resume: message.resume,
+                  }),
+                ).then(() => undefined),
             }),
       })
       // The figure a surface shows (§3.6), now that there is a registry to read it from.
@@ -532,12 +545,13 @@ export default Plugin.define({
           ),
       )
 
-      // With the bridge up, a `permission.asked` for one of our bridged calls is
-      // unattended by definition (a Vibe-hosted session has no OpenCode UI), so
-      // it is rejected as soon as it is published and the park fails with the
-      // diagnostic (ARCHITECTURE §4.6). With the bridge off — the option off, no
-      // runtime, or a listener that could not bind — nothing subscribes and no
-      // ask is ever touched.
+      // With the bridge up, an ask for one of our bridged calls means one thing per
+      // mode (ARCHITECTURE §4.6). In `"vibe"` mode a Vibe-hosted session has no
+      // OpenCode UI, so the ask is rejected as soon as it is published and the park
+      // fails with the diagnostic; in `"opencode"` mode it is left to OpenCode's own
+      // dock, and the hybrid subscription below reads the answer. With the bridge off
+      // — the option off, no runtime, or a listener that could not bind — nothing
+      // subscribes and no ask is ever touched.
       if (hostBridge) {
         yield* Effect.forkScoped(
           ctx.event
@@ -564,6 +578,66 @@ export default Plugin.define({
                     requestID: data.id,
                     toolCallId: data.source?.id,
                   })
+                }),
+              ),
+              Effect.catchCause(() => Effect.void),
+            ),
+        )
+      }
+
+      // The hybrid park (§4.6): OpenCode's own rules and dock answer every ask a bridged call
+      // raises, and its own tool events carry what became of it. One subscription, because
+      // the order matters — a `permission.replied` rejection is published before the
+      // `session.tool.failed` that follows it, and that pair is what tells a decline from a
+      // user stop without reading either message.
+      if (hostBridge && toolMode === "opencode") {
+        yield* Effect.forkScoped(
+          ctx.event
+            .subscribe({ types: ["permission.replied", "session.tool.success", "session.tool.failed"] })
+            .pipe(
+              Stream.runForEach((event) =>
+                Effect.promise(async () => {
+                  // SAFETY: the subscription names its three types, so the fields this reads
+                  // are the ones each declares, and a missing one is skipped below. `content`
+                  // is narrowed to an array first; `error` is trusted as the cast has it.
+                  const data = (event as {
+                    data?: {
+                      id?: string
+                      sessionID?: string
+                      requestID?: string
+                      reply?: string
+                      content?: ReadonlyArray<{ type?: string; text?: string }>
+                      error?: { type?: string; message?: string }
+                    }
+                  }).data
+                  if (data?.sessionID === undefined) return
+                  // A handler that throws must not end the subscription: every call after it
+                  // would settle nowhere, and nothing would say why.
+                  try {
+                    if (event.type === "permission.replied") {
+                      if (data.requestID === undefined || data.reply === undefined) return
+                      sessions.permissionReplied({
+                        sessionID: data.sessionID,
+                        requestID: data.requestID,
+                        reply: data.reply,
+                      })
+                      return
+                    }
+                    if (data.id === undefined) return
+                    sessions.toolSettled({
+                      sessionID: data.sessionID,
+                      toolCallId: data.id,
+                      content: Array.isArray(data.content) ? data.content : undefined,
+                      error: data.error,
+                    })
+                  } catch (error) {
+                    notifier.notify(
+                      "error",
+                      `vibe-agent: the ${event.type} event for the bridged call ` +
+                        `${data.id ?? data.requestID ?? "unknown"} could not be handled ` +
+                        `(${sanitize(error, 200)}), so its outcome may be lost.`,
+                    )
+                  }
                 }),
               ),
               Effect.catchCause(() => Effect.void),

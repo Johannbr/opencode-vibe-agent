@@ -113,6 +113,16 @@ function block(role: string, lines: ReadonlyArray<string>): string {
 }
 
 /**
+ * The block one plain-text user message renders to, which is what a synthetic notice the
+ * plugin enqueued itself looks like in a later request (§4.6). The same `block` call
+ * `transcript` makes for a message with no images, so a caller matching one against the
+ * render cannot drift from it.
+ */
+export function userBlock(text: string): string {
+  return block("user", [text])
+}
+
+/**
  * What `vibe-acp` accepts as an image attachment, and how much of it — its own
  * `image_blocks.py` and `utils/images.py`. Sending anything outside these raises
  * `-31007` while Vibe is preparing the prompt, before any turn runs, and that

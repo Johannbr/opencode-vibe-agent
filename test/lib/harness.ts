@@ -22,6 +22,8 @@ import {
   type RunInput,
   type SessionOptions,
   type SessionStore,
+  type SyntheticMessage,
+  type SyntheticSurface,
 } from "../../src/acp/sessions.ts"
 import type { Assert, AssertRequest } from "../../src/acp/permission.ts"
 import type { FormBridge, FormSource } from "../../src/acp/forms.ts"
@@ -214,6 +216,10 @@ export interface HarnessOptions {
   readonly bridgeName?: string
   /** The host's pending-permission surface, for the unattended-ask path. */
   readonly permissionWatch?: PermissionWatch
+  /** The host's synthetic inbox surface, for the hybrid park's late results (§4.6). */
+  readonly synthetic?: SyntheticSurface
+  /** How long a bridged call waits for its result before it is backgrounded (§4.6). */
+  readonly backgroundAfterMs?: number
   /**
    * OpenCode's form surface; absent leaves elicitation off and `question` bridged. A
    * bridge is wrapped into a source that answers with it; a source is used as given,
@@ -315,6 +321,20 @@ export class MemoryPermissionWatch implements PermissionWatch {
   }
 }
 
+/**
+ * A synthetic inbox surface a test controls, as `ctx.session.synthetic` would be: every
+ * admitted item is recorded, so a case asserts the exact text and metadata that were posted.
+ * `fail` makes the host refuse, which is the shape a session that is gone leaves behind.
+ */
+export class MemorySynthetic {
+  readonly calls: SyntheticMessage[] = []
+  fail?: string
+  readonly synthetic: SyntheticSurface = async (message) => {
+    if (this.fail !== undefined) throw new Error(this.fail)
+    this.calls.push(message)
+  }
+}
+
 export function harness(script: unknown, options: HarnessOptions = {}): Harness {
   const dir = mkdtempSync(join(tmpdir(), "vibe-adapter-"))
   const scriptPath = join(dir, "script.json")
@@ -369,6 +389,8 @@ export function harness(script: unknown, options: HarnessOptions = {}): Harness 
           },
         }),
     ...(options.permissionWatch === undefined ? undefined : { permissionWatch: options.permissionWatch }),
+    ...(options.synthetic === undefined ? undefined : { synthetic: options.synthetic }),
+    ...(options.backgroundAfterMs === undefined ? undefined : { backgroundAfterMs: options.backgroundAfterMs }),
     ...(options.forms === undefined ? undefined : { forms: formSourceOf(options.forms) }),
     ...(options.elicitationTimeoutMs === undefined ? undefined : { elicitationTimeoutMs: options.elicitationTimeoutMs }),
     ...(options.allowPayg === undefined ? undefined : { allowPayg: options.allowPayg }),

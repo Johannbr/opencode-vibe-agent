@@ -474,9 +474,10 @@ export const WAKE_CHANNEL = "wakes"
  * result OpenCode publishes, not only a subagent's. The `source` strings are the host's own —
  * `shell/result.ts:85`, `session/subagent-completion.ts:92`, `codemode/job.ts:19`,
  * `tool/plugin/image-generate.ts:211-219` and `tool/plugin/video-generate.ts:168` in the v2.4.2
- * checkout — and each item carries the id of the work it reports (`jobID`, `childID` or
- * `shellID`), which is what the `wake.enqueued` note records. The ledger still keys on the
- * notification id alone.
+ * checkout — and each item carries the id of the work it reports (`jobID`, `childID`,
+ * `shellID` or, for this plugin's own promise to Vibe about a parked bridged call, `callID`),
+ * which is what the `wake.enqueued` note records. The ledger still keys on the notification id
+ * alone.
  */
 export const BACKGROUND_SOURCES: ReadonlySet<string> = new Set([
   "shell",
@@ -484,6 +485,9 @@ export const BACKGROUND_SOURCES: ReadonlySet<string> = new Set([
   "codemode",
   "generate_image",
   "generate_video",
+  // This plugin's own delivery of a parked call's late result (ARCHITECTURE §4.6): the model
+  // is owed it as a message, exactly as it is owed a background child's.
+  "vibe-agent",
 ])
 
 /**
