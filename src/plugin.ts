@@ -53,6 +53,7 @@ import {
   type ForkBoundary,
   type HistorySource,
   type SessionStore,
+  type SyntheticMessage,
 } from "./acp/sessions.ts"
 import type { BridgeOptions } from "./acp/bridge.ts"
 import { compactSummary } from "./acp/compaction.ts"
@@ -385,6 +386,18 @@ export default Plugin.define({
                   )
                 },
               },
+              // The one channel a backgrounded bridged call's result reaches Vibe through
+              // (§3.9, §4.6): an inbox item, drained into the request the host builds next.
+              synthetic: (message: SyntheticMessage) =>
+                Effect.runPromise(
+                  ctx.session.synthetic({
+                    sessionID: hostSessionID(message.sessionID),
+                    text: message.text,
+                    description: message.description,
+                    metadata: message.metadata,
+                    resume: message.resume,
+                  }),
+                ).then(() => undefined),
             }),
       })
       // The figure a surface shows (§3.6), now that there is a registry to read it from.
@@ -563,6 +576,54 @@ export default Plugin.define({
                     resources: data.resources,
                     requestID: data.id,
                     toolCallId: data.source?.id,
+                  })
+                }),
+              ),
+              Effect.catchCause(() => Effect.void),
+            ),
+        )
+      }
+
+      // The hybrid park (§4.6): OpenCode's own rules and dock answer every ask a bridged call
+      // raises, and its own tool events carry what became of it. One subscription, because
+      // the order matters — a `permission.replied` rejection is published before the
+      // `session.tool.failed` that follows it, and that pair is what tells a decline from a
+      // user stop without reading either message.
+      if (hostBridge && toolMode === "opencode") {
+        yield* Effect.forkScoped(
+          ctx.event
+            .subscribe({ types: ["permission.replied", "session.tool.success", "session.tool.failed"] })
+            .pipe(
+              Stream.runForEach((event) =>
+                Effect.promise(async () => {
+                  // SAFETY: the subscription names its three types, and this reads the fields
+                  // each of them is declared to carry; anything missing is skipped below.
+                  const data = (event as {
+                    data?: {
+                      id?: string
+                      sessionID?: string
+                      requestID?: string
+                      reply?: string
+                      content?: ReadonlyArray<{ type?: string; text?: string }>
+                      error?: { type?: string; message?: string }
+                    }
+                  }).data
+                  if (data?.sessionID === undefined) return
+                  if (event.type === "permission.replied") {
+                    if (data.requestID === undefined || data.reply === undefined) return
+                    sessions.permissionReplied({
+                      sessionID: data.sessionID,
+                      requestID: data.requestID,
+                      reply: data.reply,
+                    })
+                    return
+                  }
+                  if (data.id === undefined) return
+                  sessions.toolSettled({
+                    sessionID: data.sessionID,
+                    toolCallId: data.id,
+                    content: data.content,
+                    error: data.error,
                   })
                 }),
               ),
