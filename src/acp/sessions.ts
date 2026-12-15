@@ -85,6 +85,7 @@ import {
   storedUser,
   textOf,
   transcript,
+  userBlock,
   type BranchHistoryMessage,
   type ImageBlock,
   type RequestContent,
@@ -341,6 +342,29 @@ export interface SessionOptions {
   readonly forms?: FormSource
   /** How long a question may wait for the user; defaults to thirty minutes. */
   readonly elicitationTimeoutMs?: number
+  /**
+   * How long a bridged call waits for OpenCode's own result before Vibe is told the call is
+   * still running there (§4.6). A test seam in the same way as `cancelSettleMs`.
+   */
+  readonly backgroundAfterMs?: number
+  /**
+   * The host's `ctx.session.synthetic`: the one channel a backgrounded call's result reaches
+   * Vibe through, as an inbox item that wakes the session (§3.9, §4.6).
+   */
+  readonly synthetic?: SyntheticSurface
+}
+
+/** The host's `ctx.session.synthetic`, as far as this registry reads it. */
+export type SyntheticSurface = (message: SyntheticMessage) => Promise<void>
+
+/** One `synthetic` inbox message (§3.9): the text, and what it reports. */
+export interface SyntheticMessage {
+  readonly sessionID: string
+  readonly text: string
+  readonly description: string
+  readonly metadata: Record<string, string>
+  /** Whether the host wakes the session for it; `false` leaves it for the user's next prompt. */
+  readonly resume: boolean
 }
 
 /** The forwarded slice of the host's permission domain. */
@@ -350,6 +374,17 @@ export interface PermissionWatch {
 
 /** How long `session/cancel` gets before the tree is retired. */
 const CANCEL_SETTLE_MS = 5_000
+
+/**
+ * How long a bridged call waits for OpenCode's own result before Vibe is told the call is
+ * still running there (§4.6). Vibe abandons a bridged MCP call 60.08 s after it starts and
+ * injection takes up to ~1.9 s, so 45 s keeps a 15 s margin
+ * (`docs/spikes/0.5.0-native-mode.md:30-33`, `:160-163`).
+ */
+const BACKGROUND_AFTER_MS = 45_000
+
+/** What a declined call answers Vibe (§4.6): D5's literal, on the MCP result and in the wake. */
+const REJECTED = "rejected by the user"
 
 /**
  * How long `"opencode"` mode waits for the bridge's hello once a session is open (§4.6). The
@@ -392,6 +427,11 @@ const COMPACT_CONTENT = Schema.Struct({
  */
 const BACKGROUND_METADATA = Schema.Struct({
   source: Schema.String,
+  /**
+   * The parked bridged call a `vibe-agent` item reports (§4.6): that source names no job,
+   * child or shell, because the work it reports is a call of this session's own turn.
+   */
+  callID: Schema.optional(Schema.String),
   jobID: Schema.optional(Schema.String),
   childID: Schema.optional(Schema.String),
   shellID: Schema.optional(Schema.String),
@@ -531,6 +571,14 @@ interface Live {
   readonly finished: { value: boolean }
   /** Set when the turn starts closing: every later ask is cancelled, never asserted. */
   readonly closing: { value: boolean }
+  /**
+   * Whether this turn's stream already ended at a parked call and no request has attached to
+   * it since (§4.6). Everything it emits while detached goes to `backlog`, because the host
+   * closed the stream it was writing to.
+   */
+  detached: boolean
+  /** What a detached turn produced after its stream ended, replayed by the next request. */
+  backlog: TurnEvent[]
   /** Every call of this turn, by ACP call id: announced, consumed and settled. */
   readonly calls: Map<string, Call>
   readonly fibers: Set<Fiber.Fiber<void, unknown>>
@@ -768,6 +816,17 @@ interface Entry {
    * turn that re-sends the same history finds them here and says nothing again (§3.2).
    */
   warnedImages?: Set<string>
+  /**
+   * A detached turn's output after its stream ended (§4.6), kept until a request attaches and
+   * replays it. Memory only: a reload loses it, which is what `dispose` warns about.
+   */
+  backlog?: TurnEvent[]
+  /**
+   * The texts of the notices this plugin itself enqueued to wake a session (§4.6). A request
+   * that carries nothing but them is not sent to Vibe: it exists to hand the detached turn
+   * the stream, and the call, it was waiting for.
+   */
+  carriers?: string[]
   live?: Live
 }
 
@@ -852,12 +911,21 @@ interface Park {
   readonly input: unknown
   readonly transport: BridgeTransport
   /**
-   * `waiting` is a park whose host call has not been emitted yet because a native
-   * call this step announced is still running. It becomes `injected` when that
-   * call settles, so the step that ends at the park carries every result it owes.
+   * `waiting` is a park whose host call has not been emitted yet, because a native call this
+   * step announced is still running, or because the turn's stream already ended at an earlier
+   * park and no request has attached since. It becomes `injected` when one does.
+   *
+   * `background` is the bound passing with the call still running in OpenCode (§4.6): Vibe was
+   * told the result will arrive as a message, and it does, as a wake keyed by `toolCallId`.
    */
-  state: "waiting" | "injected" | "resolved" | "failed"
+  state: "waiting" | "injected" | "background" | "resolved" | "failed"
   failure?: string
+  /** The bound's clock, while this park has one. Always cleared on the way out. */
+  timer?: ReturnType<typeof setTimeout>
+  /** The request OpenCode published for this call (`permission.asked`'s own id). */
+  askID?: string
+  /** Whether the user declined that request, which is what makes a failure a decline. */
+  declined?: boolean
 }
 
 /**
@@ -1675,6 +1743,12 @@ export class Sessions {
    */
   private spareWanted = false
   private readonly options: SessionOptions
+  /**
+   * `"opencode"` mode with the bridge it needs: the one branch point the hybrid park hangs
+   * off (§4.6). Read once, because the mode is a decision about the child, and a `"vibe"`
+   * session must behave exactly as it did before the hybrid existed.
+   */
+  private readonly hybrid: boolean
 
   constructor(options: SessionOptions) {
     this.options = options
@@ -1688,6 +1762,7 @@ export class Sessions {
         onClose: (transport) => this.onBridgeClose(transport),
       })
     }
+    this.hybrid = options.toolMode === "opencode" && this.bridge !== undefined
   }
 
   /** The last title Vibe reported for this OpenCode session (§3.3). */
@@ -2115,9 +2190,13 @@ export class Sessions {
     // just-written tool result.
     if (this.bridge !== undefined) {
       const parks = this.parksToResolve(input.sessionID, input.prompt)
-      if (parks.length > 0) return this.continueTurn(input, parks)
+      if (parks.length > 0) return this.attach(input, parks)
       const late = hostResultIds(input.prompt)
       if (late.length > 0) return this.discardLate(input, late)
+      // A request that meets a turn whose stream already ended at a park is attached to that
+      // turn, never queued behind it: the turn is still running in Vibe, and this request is
+      // where its output goes (§4.6).
+      if (this.hybrid && this.meetsDetached(input)) return this.attach(input, [])
     }
     this.note("turn.queued", { sessionID: input.sessionID })
     return this.serialised(input.sessionID, () => this.turn(input))
@@ -2448,6 +2527,21 @@ export class Sessions {
   /** Fences every live turn and terminates every child this object started. */
   async dispose(): Promise<void> {
     this.disposed = true
+    // A call OpenCode is still running has no way back once this object is gone: the request
+    // that would have carried its result is never answered here. That is said once per call,
+    // naming what the session also loses with it (§4.6).
+    for (const park of this.parks.values()) {
+      if (park.state !== "background") continue
+      const entry = this.entries.get(park.sessionID)
+      const swallowed = (entry?.backlog?.length ?? 0) + (entry?.live?.backlog.length ?? 0) > 0
+      this.drop(park)
+      this.options.notify?.(
+        "warning",
+        `vibe-agent: the plugin stopped while ${park.tool} (${park.toolCallId}) was still running in OpenCode; ` +
+          `its result will not reach Vibe.${swallowed ? " Vibe's output after that call was not shown." : ""}`,
+      )
+      this.note("park.lost", { sessionID: park.sessionID, toolCallId: park.toolCallId, tool: park.tool })
+    }
     this.abandonParks(undefined, "dispose")
     await this.cancelElicitations()
     const entries = [...this.entries.values()]
@@ -2759,6 +2853,8 @@ export class Sessions {
       calls: new Map(),
       fibers: new Set(),
       delivered: false,
+      detached: false,
+      backlog: [],
     }
     // A turn that carries no notification ids has no `wakes` at all, rather than an empty one.
     if (input.wakes !== undefined && input.wakes.length > 0) live.wakes = input.wakes
@@ -2770,6 +2866,11 @@ export class Sessions {
       if (reverted && !unverified) this.revertPending.delete(sessionID)
     } finally {
       if (entry.live === live) entry.live = undefined
+      // What a detached turn produced after its stream ended outlives it: the request that
+      // meets the session next replays it, because no other stream will (§4.6).
+      if (live.detached && live.backlog.length > 0) {
+        entry.backlog = [...(entry.backlog ?? []), ...live.backlog]
+      }
       // A turn that ends with a park still live never answers it: the park
       // is failed closed rather than left for a caller that is gone.
       this.abandonParks(sessionID, "turn ended")
@@ -5205,6 +5306,31 @@ export class Sessions {
       this.note("park.refused", { sessionID, tool: call.tool, reason: "one outstanding park per turn" })
       return
     }
+    // OpenCode runs one step at a time, and a backgrounded call whose step is still running
+    // there is that step: a second park would be a call for a turn whose stream has already
+    // ended (§4.6). Name the call that holds the step, so the model can wait for it instead.
+    if (this.hybrid) {
+      const running = [...this.parks.values()].find(
+        (candidate) => candidate.sessionID === sessionID && candidate.state === "background",
+      )
+      if (running !== undefined) {
+        transport.reply(call.rpcId, {
+          ok: false,
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                `vibe-agent: ${running.tool} (${running.toolCallId}) is still running in OpenCode, and OpenCode runs ` +
+                `one step at a time, so this ${call.tool} call was not started. End your turn; ` +
+                `${running.toolCallId}'s result will arrive as a message, then call ${call.tool} again.`,
+            },
+          ],
+        })
+        this.note("park.refused", { sessionID, tool: call.tool, reason: "a call is still running in OpenCode" })
+        return
+      }
+    }
     const host = RESOURCE_FIELDS[call.tool]
     const resource = host === undefined ? undefined : valueOf(call.input, host.field)
     const park: Park = {
@@ -5219,11 +5345,18 @@ export class Sessions {
       resources: [resource ?? host?.fallback ?? call.tool],
       input: call.input,
       transport,
-      state: this.openNative(live) ? "waiting" : "injected",
+      state: this.openNative(live) || live.detached ? "waiting" : "injected",
     }
     this.parks.set(park.key, park)
     if (park.state === "injected") this.inject(park, live, entry)
     else this.note("park.waiting", { sessionID, toolCallId: park.toolCallId, tool: call.tool, rpcId: call.rpcId })
+    // Vibe abandons a bridged call 60.08 s after it starts, so the answer has to leave before
+    // that: the clock is this park's own, and no fence hangs off it (§4.6).
+    if (this.hybrid) {
+      park.timer = setTimeout(() => this.background(park), this.options.backgroundAfterMs ?? BACKGROUND_AFTER_MS)
+      // A clock is never a reason for the host to stay up.
+      park.timer.unref?.()
+    }
   }
 
   /**
@@ -5256,6 +5389,17 @@ export class Sessions {
     if (entry !== undefined) entry.baseline = carryCounters(live.usage, entry.baseline)
     live.emit({ type: "finish", reason: "tool-calls", raw: "tool-calls" })
     this.note("park.injected", { sessionID: park.sessionID, toolCallId: park.toolCallId, tool: park.tool, rpcId: park.rpcId })
+    // The host has closed this stream at the call it now owns, and the turn runs on past it:
+    // from here its output is buffered for whichever request attaches next (§4.6).
+    if (this.hybrid) this.detach(live)
+  }
+
+  /** Hands the rest of a detached turn to its backlog, which the next request replays (§4.6). */
+  private detach(live: Live): void {
+    live.detached = true
+    live.emit = (event) => {
+      live.backlog.push(event)
+    }
   }
 
   /**
@@ -5299,7 +5443,7 @@ export class Sessions {
     park.failure = reason
     // The park leaves the registry when it leaves the injected state, resolved
     // or failed, so the map never grows without bound.
-    this.parks.delete(park.key)
+    this.drop(park)
     const message =
       text ??
       `vibe-agent: the bridged call \`${park.tool}\` (${park.toolCallId}) was abandoned (${reason}); its native execution is aborted with the step and any late result is discarded. Nothing may have run.`
@@ -5317,6 +5461,199 @@ export class Sessions {
   private abandonParks(sessionID: string | undefined, reason: string): void {
     for (const park of [...this.parks.values()]) {
       if (sessionID === undefined || park.sessionID === sessionID) this.onAbandon(park, reason)
+    }
+  }
+
+  /** Takes a park out of the registry, with its clock. */
+  private drop(park: Park): void {
+    if (park.timer !== undefined) clearTimeout(park.timer)
+    park.timer = undefined
+    this.parks.delete(park.key)
+  }
+
+  /**
+   * The park one host event points at: the call of this session the event names, while that
+   * call is still a park — injected, or already backgrounded (§4.6). Matched by call id alone,
+   * never by tool, action or text, so a similar call is never answered with another's result.
+   */
+  private parkOf(sessionID: string, toolCallId: string): Park | undefined {
+    return [...this.parks.values()].find(
+      (candidate) =>
+        candidate.sessionID === sessionID &&
+        candidate.toolCallId === toolCallId &&
+        (candidate.state === "injected" || candidate.state === "background"),
+    )
+  }
+
+  /**
+   * Answers a parked call without running it (§4.6): a decline, or a call the bound caught
+   * before it started. The answer is an MCP result, never a JSON-RPC error, so Vibe keeps the
+   * sentence — and a decline leaves its turn running, because OpenCode's own decline is what
+   * the user saw on the tool part.
+   */
+  private denied(park: Park, text: string, reason: string): void {
+    this.drop(park)
+    park.state = "failed"
+    park.failure = reason
+    park.transport.reply(park.rpcId, { ok: false, isError: true, content: [{ type: "text", text }] })
+    this.note("park.rejected", { sessionID: park.sessionID, toolCallId: park.toolCallId, tool: park.tool, reason })
+  }
+
+  /**
+   * The bound passed with the call unanswered (§4.6). An injected call is answered as still
+   * running in OpenCode, and everything that turn produces afterwards goes to its backlog
+   * until a request attaches. A call that was never injected cannot have run at all, so it is
+   * answered as not started and said out loud: nothing else would ever tell the user why.
+   */
+  private background(park: Park): void {
+    park.timer = undefined
+    if (park.state === "injected") {
+      park.state = "background"
+      park.transport.reply(park.rpcId, {
+        ok: true,
+        content: [
+          {
+            type: "text",
+            text:
+              `OpenCode is still running ${park.tool} as call ${park.toolCallId}: it is waiting for the user's ` +
+              `approval or for the tool to finish. Its result will arrive later as a message ` +
+              `<background-result kind="tool" id="${park.toolCallId}" …>. Do not call ${park.tool} again for it; ` +
+              "end your turn unless your remaining work does not depend on it.",
+          },
+        ],
+      })
+      this.note("park.background", {
+        sessionID: park.sessionID,
+        toolCallId: park.toolCallId,
+        tool: park.tool,
+        rpcId: park.rpcId,
+      })
+      return
+    }
+    if (park.state !== "waiting") return
+    const seconds = Math.round((this.options.backgroundAfterMs ?? BACKGROUND_AFTER_MS) / 1_000)
+    const text =
+      `vibe-agent: the bridged call ${park.tool} (${park.toolCallId}) was not started: OpenCode did not resume ` +
+      `the session within ${seconds} s. Nothing ran.`
+    this.denied(park, text, "not started")
+    this.options.notify?.("warning", text)
+  }
+
+  /**
+   * One bridged call's outcome, as the host publishes it (§4.6). An injected call's result
+   * travels in the continuation request that follows it, so only two things are acted on
+   * there: a decline, which ends OpenCode's step without one, and a stop, which ends the turn.
+   * A backgrounded call has no continuation left to carry its result — that is what the wake
+   * is for — so every outcome is delivered as one.
+   */
+  toolSettled(data: {
+    readonly sessionID: string
+    readonly toolCallId: string
+    /** The tool's own content, for a call that succeeded. */
+    readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+    /** The failure the host published; absent means the call succeeded. */
+    readonly error?: { readonly type?: string; readonly message?: string }
+  }): void {
+    const park = this.parkOf(data.sessionID, data.toolCallId)
+    if (park === undefined) return
+    // A decline and a user stop are both `aborted` on the wire; only the answer to the ask
+    // tells them apart, and reading either message instead would be parsing prose.
+    const aborted = data.error?.type === "aborted"
+    const declined = park.declined === true
+    if (park.state === "injected") {
+      if (data.error === undefined || !aborted) return
+      if (declined) {
+        this.denied(park, REJECTED, "declined by the user")
+        void this.carrier(park)
+        return
+      }
+      this.onAbandon(park, "stopped in OpenCode")
+      return
+    }
+    this.drop(park)
+    const state = data.error === undefined ? "completed" : declined ? "rejected" : aborted ? "cancelled" : "error"
+    const body =
+      data.error === undefined
+        ? (data.content ?? []).map((part) => (part.type === "text" ? (part.text ?? "") : `[${part.type ?? "content"} omitted]`)).join("\n")
+        : declined
+          ? REJECTED
+          : (data.error.message ?? "")
+    // A user stop is theirs: the result rides their next prompt instead of waking Vibe (§3.9).
+    const resume = !(aborted && !declined)
+    void this.deliver(park, state, body, resume)
+    if (state !== "cancelled") return
+    const live = this.entries.get(park.sessionID)?.live
+    if (live?.detached === true) void this.fence(live, "stopped in OpenCode")
+  }
+
+  /**
+   * The user's answer to the ask OpenCode published for a parked call (§4.6). Only a
+   * rejection is read here: it is what turns the `aborted` failure that follows into a
+   * decline, so the plugin never parses the message OpenCode words it with.
+   */
+  permissionReplied(data: { readonly sessionID: string; readonly requestID: string; readonly reply: string }): void {
+    if (!this.hybrid || data.reply !== "reject") return
+    const park = [...this.parks.values()].find(
+      (candidate) => candidate.sessionID === data.sessionID && candidate.askID === data.requestID,
+    )
+    if (park !== undefined) park.declined = true
+  }
+
+  /**
+   * The notice that carries a declined call's turn onward (§4.6). OpenCode's own declined step
+   * ends there and sends no continuation, so something has to wake the session for the rest of
+   * Vibe's turn; the text is a carrier that a request's admission recognises and never sends.
+   */
+  private async carrier(park: Park): Promise<void> {
+    const text = `vibe-agent: the user declined ${park.tool} (${park.toolCallId}); Vibe continues its turn.`
+    const entry = this.entries.get(park.sessionID)
+    if (entry !== undefined) entry.carriers = [...(entry.carriers ?? []), text]
+    await this.publish(park, {
+      text,
+      description: text,
+      metadata: { source: "vibe-agent.carrier", callID: park.toolCallId },
+      resume: true,
+    })
+  }
+
+  /** Hands one backgrounded call's outcome back to Vibe as a wake (§3.9, §4.6). */
+  private async deliver(park: Park, state: string, body: string, resume: boolean): Promise<void> {
+    // The envelope the host's own background results carry, so the model reads one shape.
+    const text =
+      `<background-result kind="tool" id="${park.toolCallId}" state="${state}" tool="${park.tool}">\n` +
+      `${body}\n</background-result>`
+    await this.publish(park, {
+      text,
+      description: `${park.tool} ${state}`,
+      metadata: { source: "vibe-agent", callID: park.toolCallId, state },
+      resume,
+    })
+  }
+
+  /**
+   * Admits one synthetic inbox item, which is the only channel back into a session this plugin
+   * does not own (§3.9). A failure is said out loud: the call's outcome has no other way to
+   * reach Vibe, and a silent drop is exactly what the hybrid exists to remove.
+   */
+  private async publish(park: Park, message: Omit<SyntheticMessage, "sessionID">): Promise<void> {
+    const synthetic = this.options.synthetic
+    if (synthetic === undefined) {
+      this.note("wake.skipped", {
+        sessionID: park.sessionID,
+        toolCallId: park.toolCallId,
+        reason: "no synthetic surface",
+      })
+      return
+    }
+    try {
+      await synthetic({ sessionID: park.sessionID, ...message })
+    } catch (error) {
+      this.options.notify?.(
+        "error",
+        `vibe-agent: the result of the bridged call ${park.tool} (${park.toolCallId}) could not be posted to ` +
+          `OpenCode (${sanitize(error, 200)}), so Vibe will not see it. OpenCode's own tool call still shows it.`,
+      )
+      this.note("wake.failed", { sessionID: park.sessionID, toolCallId: park.toolCallId, reason: sanitize(error, 200) })
     }
   }
 
@@ -5342,6 +5679,14 @@ export class Sessions {
     readonly toolCallId?: string
   }): Promise<void> {
     if (this.bridge === undefined || data.toolCallId === undefined) return
+    if (this.hybrid) {
+      // OpenCode's own rules and dock are the authority (§4.6): the ask is left for the user,
+      // and the only thing kept here is which request belongs to which parked call, so the
+      // user's answer can be read as one without parsing any message.
+      const asked = this.parkOf(data.sessionID, data.toolCallId)
+      if (asked !== undefined && data.requestID !== undefined) asked.askID = data.requestID
+      return
+    }
     const entry = this.entries.get(data.sessionID)
     const live = entry?.live
     if (!entry || !live || live.fenced.value) return
@@ -5396,36 +5741,46 @@ export class Sessions {
       if (part.type === "tool-result") ids.add(part.toolCallId)
     }
     if (ids.size === 0) return []
-    return [...this.parks.values()].filter((park) => park.sessionID === sessionID && ids.has(park.toolCallId))
+    return [...this.parks.values()].filter(
+      // A backgrounded park was already answered to Vibe: its result arrives as a wake, and a
+      // continuation that carries it must not resolve it a second time.
+      (park) => park.sessionID === sessionID && park.state !== "background" && ids.has(park.toolCallId),
+    )
   }
 
   /**
    * A request whose last message answers an injected host call that is no
    * longer parked — its park was resolved or abandoned before this request
    * arrived. The result is late: it is discarded, never replayed, and no
-   * prompt is sent for it.
+   * prompt is sent for it. What a detached turn produced after its own stream
+   * ended is replayed here, because this request is the next stream that carries
+   * it and the finish below is the only one it gets (§4.6).
    */
   private discardLate(input: RunInput, ids: ReadonlyArray<string>): void {
     for (const toolCallId of ids) {
       this.note("park.late_result", { sessionID: input.sessionID, toolCallId, state: "retired" })
     }
+    this.flush(input, this.entries.get(input.sessionID))
     input.emit({ type: "finish", reason: "stop", raw: "abandoned" })
   }
 
   /**
-   * A continuation of the running turn: it resolves the parks from its own
-   * prompt, rebinds the turn's sink to this request's stream and resolves when
-   * the turn ends — inside the turn, never through the serialised queue, which
-   * the running turn still holds (§4.6, §3.1). No prompt is sent for the result
-   * itself: Vibe's turn is still inside the original `session/prompt`, waiting on
-   * the bridged call this result answers. A continuation that also carries a user
-   * message the session has not delivered yet — a steer the host promoted into the
-   * running turn — delivers it here, in the same request, once the turn has
-   * settled. A resolved or late park leaves the registry here, so the map holds
-   * only injected parks; a late result for a park that was already failed or
-   * resolved is discarded, never replayed.
+   * A request that meets a turn whose stream already ended at a parked call (§4.6): it
+   * resolves the parks this request answers, replays what the turn produced after that stream
+   * ended, rebinds the turn's sink to this request's stream and injects the call that was
+   * waiting for one. It resolves when the turn ends — inside the turn, never through the
+   * serialised queue, which the running turn still holds (§3.1). No prompt is sent for a
+   * result: Vibe's turn is still inside the original `session/prompt`, waiting on the bridged
+   * call this result answers. A request that also carries a user message the session has not
+   * delivered yet — a steer the host promoted into the running turn — delivers it here, in the
+   * same request, once the turn has settled. A request carrying nothing but the plugin's own
+   * notices is not sent at all: it exists to hand the turn its next stream and call, and the
+   * notices would otherwise reach Vibe as if the user had typed them.
+   *
+   * A resolved or late park leaves the registry here; a late result for a park that was already
+   * failed or resolved is discarded, never replayed.
    */
-  private async continueTurn(input: RunInput, parks: Park[]): Promise<void> {
+  private async attach(input: RunInput, parks: Park[]): Promise<void> {
     const entry = this.entries.get(input.sessionID)
     const live = entry?.live
     this.note("turn.continuation", { sessionID: input.sessionID, calls: parks.map((park) => park.toolCallId) })
@@ -5439,9 +5794,17 @@ export class Sessions {
         // results are late and are discarded.
         for (const park of parks) {
           this.note("park.late_result", { sessionID: park.sessionID, toolCallId: park.toolCallId, state: park.state })
-          this.parks.delete(park.key)
+          this.drop(park)
         }
-        input.emit({ type: "finish", reason: "stop", raw: "abandoned" })
+        this.flush(input, entry)
+        if (await this.settleCarriers(entry, this.rendered(input, entry), input)) return
+        // A late result is answered with nothing; a request that met a detached turn's
+        // leftovers is an ordinary turn of its own, now that they have been replayed.
+        if (parks.length > 0) {
+          input.emit({ type: "finish", reason: "stop", raw: "abandoned" })
+          return
+        }
+        await this.serialised(input.sessionID, () => this.turn(input))
         return
       }
       for (const park of parks) {
@@ -5450,13 +5813,13 @@ export class Sessions {
           this.note("park.late_result", { sessionID: park.sessionID, toolCallId: park.toolCallId, state: park.state })
           // A waiting park the host answered anyway is a shape this build never emits a
           // call for; failing it closed answers Vibe instead of leaving its MCP call to
-          // the 60 s bound with no diagnostic.
+          // the bound with no diagnostic.
           if (park.state === "waiting") this.onAbandon(park, "a result arrived before the park was injected")
-          else this.parks.delete(park.key)
+          else this.drop(park)
           continue
         }
         park.state = "resolved"
-        this.parks.delete(park.key)
+        this.drop(park)
         // The native result crosses the MCP boundary as a result — `isError`
         // for a deny or decline, so Vibe keeps the text — never a JSON-RPC error.
         // BridgeResult's union forces the isError:true arm whenever ok is false.
@@ -5473,17 +5836,30 @@ export class Sessions {
           isError: result.isError,
         })
       }
+      this.flush(input, entry)
       live.emit = input.emit
+      live.detached = false
+      // The call Vibe's client sent while the turn was detached: the step it belongs to is
+      // this one, and nothing native is still open, so it is injected here (§4.6).
+      const waiting = [...this.parks.values()].find(
+        (park) => park.sessionID === input.sessionID && park.state === "waiting",
+      )
+      if (
+        waiting !== undefined &&
+        !live.finished.value &&
+        !live.closing.value &&
+        !this.openNative(live)
+      ) {
+        this.inject(waiting, live, entry)
+      }
       await live.done
+      const rendered = this.rendered(input, entry)
+      if (await this.settleCarriers(entry, rendered, input)) return
       // A steer the host promoted into the running turn arrives as a user message
       // after the just-written tool result. The park resolved and the turn has
       // settled, so the undelivered message is sent now, in this same request —
       // queueing it behind the finished turn would leave the parked call to its
       // own MCP cap and abandon it with a "nothing ran" answer after it ran.
-      const rendered = transcript(
-        input.prompt,
-        instructionSources(this.options.launcher.env, entry?.cwd, entry?.trust),
-      )
       if (
         entry?.seen !== undefined &&
         rendered.users.length > entry.seen.count &&
@@ -5494,6 +5870,77 @@ export class Sessions {
     } finally {
       input.signal.removeEventListener("abort", onAbort)
     }
+  }
+
+  /** What one request renders to, the same reading `attach` and `turn` take of it (§3.4). */
+  private rendered(input: RunInput, entry: Entry | undefined): ReturnType<typeof transcript> {
+    return transcript(input.prompt, instructionSources(this.options.launcher.env, entry?.cwd, entry?.trust))
+  }
+
+  /**
+   * Replays what a detached turn produced after its stream ended onto this request's stream
+   * (§4.6): text, reasoning and native tool parts. A `finish` belongs to the stream the host
+   * closed and a `usage` to the step it was measured in, so neither is replayed — the request
+   * emits its own.
+   */
+  private flush(input: RunInput, entry: Entry | undefined): void {
+    const buffered = [...(entry?.backlog ?? []), ...(entry?.live?.backlog ?? [])]
+    if (entry !== undefined) {
+      entry.backlog = undefined
+      if (entry.live !== undefined) entry.live.backlog = []
+    }
+    for (const event of buffered) {
+      if (event.type === "finish" || event.type === "usage") continue
+      input.emit(event)
+    }
+  }
+
+  /**
+   * Whether this request carries nothing but the notices the plugin itself enqueued (§4.6).
+   * OpenCode's declined step ends without a continuation, so a notice is what wakes the
+   * session for the rest of Vibe's turn; sending it on would show the model the plugin's own
+   * bookkeeping as the user's words. When every undelivered message is one, nothing is sent
+   * and the delivered count moves over them instead.
+   */
+  private async settleCarriers(
+    entry: Entry | undefined,
+    rendered: ReturnType<typeof transcript>,
+    input: RunInput,
+  ): Promise<boolean> {
+    const seen = entry?.seen
+    const texts = entry?.carriers
+    if (entry === undefined || seen === undefined || texts === undefined || texts.length === 0) return false
+    if (!extendsDelivered(seen, rendered.keys)) return false
+    const fresh = rendered.users.slice(seen.count)
+    if (fresh.length === 0) return false
+    if (!fresh.every((user) => texts.some((text) => user === userBlock(text)))) return false
+    // Only the notices this request carried are spent: one published after it was built is
+    // still owed its own request, and dropping it here would send its text to Vibe.
+    const remaining = texts.filter((text) => !fresh.includes(userBlock(text)))
+    entry.carriers = remaining.length === 0 ? undefined : remaining
+    const error = await this.persist(entry, seenOf(rendered.keys), entry.messages)
+    if (error !== undefined) throw error
+    input.emit({ type: "finish", reason: "stop", raw: "stop" })
+    return true
+  }
+
+  /**
+   * Whether this request meets a turn whose stream already ended at a parked call (§4.6): the
+   * turn is detached, it left output behind, one of its calls is waiting to be injected, or the
+   * request carries nothing but the plugin's own notices.
+   */
+  private meetsDetached(input: RunInput): boolean {
+    const entry = this.entries.get(input.sessionID)
+    if (entry?.live?.detached === true || (entry?.backlog?.length ?? 0) > 0) return true
+    for (const park of this.parks.values()) {
+      if (park.sessionID === input.sessionID && park.state === "waiting") return true
+    }
+    const texts = entry?.carriers
+    if (texts === undefined || texts.length === 0) return false
+    const last = input.prompt[input.prompt.length - 1]
+    if (last === undefined || last.role !== "user") return false
+    const lines = textOf(last.content)
+    return lines.length === 1 && lines[0] !== undefined && texts.includes(lines[0])
   }
 
   /**
@@ -5535,7 +5982,7 @@ export class Sessions {
         Schema.decodeUnknownOption(BACKGROUND_METADATA)(record.item.payload?.metadata),
       )
       if (metadata === undefined || !BACKGROUND_SOURCES.has(metadata.source)) return
-      const background = metadata.jobID ?? metadata.childID ?? metadata.shellID
+      const background = metadata.jobID ?? metadata.childID ?? metadata.shellID ?? metadata.callID
       if (background === undefined || background.length === 0) return
       // An id the ledger already commits was delivered: publishing it again would refuse
       // every later request that still carries it (§3.9). Before `restore` has read the
