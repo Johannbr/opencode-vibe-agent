@@ -6,7 +6,9 @@
 //   1. the request is correlated with its tool call by ACP session and
 //      `toolCallId` — Vibe sends the id and nothing else (`vibe/acp/agent.py:912-919`)
 //      — so the name and the invocation values come from the announcement
-//      (`_meta.tool_name` and `rawInput`, `vibe/acp/session_updates.py:335-347`);
+//      (`_meta.tool_name` and `rawInput`, `vibe/acp/session_updates.py:335-347`).
+//      A sub-agent call is not streamed, so its request carries both itself
+//      (`vibe/acp/agent.py:_answer_callback`); the same session check applies;
 //   2. that name picks OpenCode's native action where a verified mapping exists,
 //      and the invocation value is the resource;
 //   3. an `outside_directory` scope on the grant options adds `external_directory`
@@ -168,12 +170,23 @@ export function map(input: MapInput): Mapping {
   const id = input.request.toolCall.toolCallId
   if (typeof id !== "string" || id.length === 0) return refuse("the request has no tool call id")
   const announced = input.calls.get(id)
-  if (!announced) return refuse(`no announced tool call ${id} precedes this request`)
-  if (announced.consumed === true) return refuse(`the tool call ${id} was already asked about once`)
-  const tool = announced.tool
+  if (announced?.consumed === true) return refuse(`the tool call ${id} was already asked about once`)
   const recorded = input.request.toolCall._meta?.tool_name
-  if (typeof recorded === "string" && recorded.length > 0 && recorded !== tool) {
-    return refuse(`the request names ${recorded} but the announced call ${id} names ${tool}`)
+  const inline = typeof recorded === "string" && recorded.length > 0 ? recorded : undefined
+  const tool = announced?.tool ?? inline
+  const rawInput = announced?.rawInput ?? input.request.toolCall.rawInput
+  if (tool === undefined || rawInput === undefined) {
+    return refuse(
+      announced === undefined
+        ? `no announced tool call ${id} precedes this request`
+        : `the announced call ${id} carries no invocation`,
+    )
+  }
+  // A sub-agent call is not streamed to the client, so Vibe builds the permission
+  // request itself and carries the invocation on it (`vibe/acp/agent.py`). The
+  // request is still the runtime's own, and the same session check above applies.
+  if (announced !== undefined && inline !== undefined && inline !== announced.tool) {
+    return refuse(`the request names ${inline} but the announced call ${id} names ${announced.tool}`)
   }
 
   const known = ACTIONS[tool]
@@ -194,7 +207,7 @@ export function map(input: MapInput): Mapping {
     // Not one of OpenCode's native actions: relayed whole, never dropped.
     return { kind: "assert", tool, checks: [...external(globs), { action: "vibe", resources: [tool] }] }
   }
-  const value = valueOf(announced.rawInput, known.field)
+  const value = valueOf(rawInput, known.field)
   if (value === undefined) return refuse(`${tool} announced no ${known.field}, so it cannot be judged`)
   const path = PATH_ACTIONS.has(known.action) ? pathResource(input.location, value) : undefined
   // A path action that resolves outside the session directory is external even

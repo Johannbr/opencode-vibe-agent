@@ -60,7 +60,14 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   the option: falling through to `VIBE_ACP_PATH` or `PATH` there would run an install the operator did not point at,
   with nothing in the log to say so. Neither
   message downloads anything. An unparsed version is logged and accepted: §2.4 fails closed for credentials and
-  containment, not for a fact the runtime reports about itself. A connection that closes under a live child — a runtime
+  containment, not for a fact the runtime reports about itself.
+
+  Resolution also probes the interpreter the launcher names (`<python> -c "import cryptography.exceptions"`). Vibe's
+  MCP client imports that module; an install missing it starts but isolates every MCP server, including the host-tool
+  bridge (§4.6). The probe is bounded, and only the exact `ModuleNotFoundError` is reported: a missing interpreter, a
+  timeout or an unrelated failure is `unknown`, never a warning about the wrong thing. A failure is not a resolution
+  failure — the agent loop still serves turns — so activation raises an `error` notice naming the reinstall
+  (`uv tool install --force mistral-vibe`) and leaves the resolved runtime in place. A connection that closes under a live child — a runtime
   that closes or is denied its stdout — retires that child the way an exit does: the entry drops it, and the next turn
   spawns one and reopens the saved session with `session/load`, because an ACP connection never reopens and every
   request written into the old one fails.
@@ -828,7 +835,9 @@ The same value in the plugin options is decoded the same way and earns the same 
 ### 4.1 Ownership
 Vibe owns tool execution and decides which operations need approval. Each `session/request_permission` is correlated
 with its `tool_call` by session and `toolCallId` and relayed to OpenCode's `ctx.permission.assert` with the effective
-OpenCode agent and session. OpenCode evaluates its policy and saved approvals and shows its own prompt on `ask`. The
+OpenCode agent and session. A sub-agent call is not streamed to the client, so its request carries the invocation
+(`rawInput` and `_meta.tool_name`) itself; the session check still applies, and the request is mapped from that
+invocation rather than refused for a missing announcement. OpenCode evaluates its policy and saved approvals and shows its own prompt on `ask`. The
 plugin answers Vibe `allow_once` on allow, the reject option on deny or user decline, cancelled on abort. It never
 answers a session or permanent grant, so an approval never rewrites Vibe's own configuration; the resources an
 approval may save are carried as `save` so OpenCode's own "Allow always" persists a project rule instead.
