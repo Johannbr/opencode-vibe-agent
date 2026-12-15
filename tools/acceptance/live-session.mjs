@@ -13,7 +13,9 @@
 //     --prompt-file <file.md> --out <dir> [--port 4790] [--deadline-ms 600000] \
 //     [--work <dir>] [--instructions <file>] [--agent-instructions <text>] \
 //     [--host-tools off|auto|<name,name>] [--pass-env <NAME>] [--vibe-home <dir>] \
-//     [--claude-config-dir <dir>]
+//     [--claude-config-dir <dir>] [--tool-mode opencode|vibe] \
+//     [--permission default|allow|ask] [--answer once|always|reject,...] \
+//     [--answer-delay-ms <ms>] [--linger-ms <ms>]
 //
 // `hostTools` is deliberately not set in the generated config: the automatic list this
 // release ships is the thing under test. `--host-tools off` writes `[]` for the run that
@@ -21,6 +23,16 @@
 // <NAME>` re-admits one credential the env filter would otherwise drop, and only the names
 // given on the command line come back. `--child-model` defaults to the leg-C primary, so a
 // single-purpose run such as the instructions leg needs no child of its own.
+//
+// `--tool-mode` writes the plugin option `toolMode` and is left unset by default, so the
+// plugin's own default applies. `--permission ask` has OpenCode ask for `shell` and `edit`,
+// and every ask a listed session publishes is recorded. `--answer` replies to those asks in
+// the order the rig first observes them, each after `--answer-delay-ms` counted from that
+// observation (the asks are polled every 500 ms); asks past the list stay unanswered and are
+// recorded that way. `--linger-ms` keeps streaming after the parent turn ends, until
+// the window is over and no later turn is running, so a background result's wake turn lands
+// in the transcript instead of being cut off with the server. The run's own 240 s staleness
+// stop still bounds a quiet window.
 //
 // Nothing is written into --plugin-root; the plugin is copied into the run directory, and
 // `<run>/tap/` is a wrapper package that imports the copy and tees the plugin's own
@@ -35,6 +47,7 @@ import os from "node:os"
 import net from "node:net"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { pendingPermissions, replyPermission } from "./permissions.mjs"
 
 const WIN = (value) => String(value).replaceAll("\\", "/")
 const ts = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "")
@@ -76,6 +89,9 @@ const ALLOWED_MODELS = {
 
 /** The id OpenCode's own config and agents are pinned to when the run does not set one. */
 const UTILITY_MODEL = "openrouter/baidu/ernie-5.5-flash-preview:free"
+
+/** What `--answer` may send for one ask, in OpenCode's own reply vocabulary. */
+const PERMISSION_REPLIES = ["once", "always", "reject"]
 
 class ModelBudgetRefused extends Error {
   constructor(message) {
@@ -164,6 +180,10 @@ function parseArgs(argv) {
       case "--agent-instructions": args.agentInstructions = next(); break
       case "--host-tools": args.hostTools = next(); break
       case "--permission": args.permission = next(); break
+      case "--tool-mode": args.toolMode = next(); break
+      case "--answer": args.answer = next(); break
+      case "--answer-delay-ms": args.answerDelayMs = Number(next()); break
+      case "--linger-ms": args.lingerMs = Number(next()); break
       case "--vibe-home": args.vibeHome = next(); break
       case "--claude-config-dir": args.claudeConfigDir = next(); break
       default: throw new Error(`unknown flag: ${flag}`)
@@ -316,6 +336,16 @@ function pluginNotes(text) {
     .filter((line) => line.includes("[vibe-agent]"))
 }
 
+/** How many turns each session has ended, from those notes: a wake turn is one more. */
+function turnEnds(text) {
+  const counts = {}
+  for (const line of pluginNotes(text)) {
+    const ended = /turn\.ended \{"sessionID":"([^"]+)"/.exec(line)
+    if (ended !== null) counts[ended[1]] = (counts[ended[1]] ?? 0) + 1
+  }
+  return counts
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   const required = ["pluginRoot", "vibeAcp", "opencode", "model", "promptFile", "out"]
@@ -338,6 +368,26 @@ async function main() {
   if (Array.isArray(hostTools) && hostTools.some((name) => name.includes("/") || name.includes("#"))) {
     throw new Error("a host tool name may not contain a slash or a hash")
   }
+  if (args.toolMode !== undefined && args.toolMode !== "opencode" && args.toolMode !== "vibe") {
+    throw new Error('--tool-mode is "opencode" or "vibe"')
+  }
+  if (args.permission !== undefined && !["default", "allow", "ask"].includes(args.permission)) {
+    throw new Error('--permission is "default", "allow" or "ask"')
+  }
+  const answers = (args.answer ?? "")
+    .split(",")
+    .map((reply) => reply.trim())
+    .filter((reply) => reply.length > 0)
+  for (const reply of answers) {
+    if (!PERMISSION_REPLIES.includes(reply)) throw new Error(`--answer "${reply}" is not one of ${PERMISSION_REPLIES.join(", ")}`)
+  }
+  const numberOr0 = (value, flag) => {
+    if (value === undefined) return 0
+    if (!Number.isFinite(value) || value < 0) throw new Error(`${flag} is a non-negative number of milliseconds`)
+    return value
+  }
+  const answerDelayMs = numberOr0(args.answerDelayMs, "--answer-delay-ms")
+  const lingerMs = numberOr0(args.lingerMs, "--linger-ms")
   const deadlineMs = args.deadlineMs ?? 600000
 
   const pluginRoot = WIN(path.resolve(args.pluginRoot))
@@ -391,20 +441,16 @@ async function main() {
 
   const xdg = path.join(runDir, "xdg")
   const configFile = path.join(xdg, "config", "opencode", "opencode.json")
-  // No `hostTools`: the automatic list is the thing under test. Every model OpenCode could
-  // pick by itself is pinned to an allowed id, so nothing falls back to the owner's default.
+  // The plugin's own options, built the way live-drive.mjs builds them. By default no
+  // `hostTools`: the automatic list is the thing under test. `--tool-mode` writes `toolMode`;
+  // unset is the plugin's default. Every model OpenCode could pick by itself is pinned to an
+  // allowed id, so nothing falls back to the owner's default.
+  const pluginOptions = { binary: vibeAcp, bridgeBinary }
+  if (hostTools !== undefined) pluginOptions.hostTools = hostTools
+  if (args.toolMode !== undefined) pluginOptions.toolMode = args.toolMode
   writeJson(configFile, {
     model: modelRef(sessionModel),
-    plugins: [
-      {
-        package: WIN(tapDir),
-        options: {
-          binary: vibeAcp,
-          bridgeBinary,
-          ...(hostTools === undefined ? {} : { hostTools }),
-        },
-      },
-    ],
+    plugins: [{ package: WIN(tapDir), options: pluginOptions }],
     providers: {
       // The owner's configuration defines this model id; without the declaration the
       // provider publishes none and leg A's child cannot be selected.
@@ -425,16 +471,23 @@ async function main() {
     },
     // `--permission default` is the run that observes what OpenCode's own policy does with a
     // bridged call when nothing allows it: the drawing board has no rule, so the answer is
-    // whatever this build asks by default. Every bridged tool this scenario exercises is
-    // allowed explicitly, because a policy `ask` on a bridged tool is the one thing an
-    // unattended run cannot answer: the plugin rejects it as published and the park fails
-    // (ARCHITECTURE §4.6), which would measure the policy instead of the scenario.
+    // whatever this build asks by default. `--permission ask` publishes an ask for `shell` and
+    // `edit`, which a run answers with `--answer`. In `toolMode: "opencode"` a bridged call's
+    // ask reaches OpenCode's own permission surface and asking is a usable policy; under
+    // `toolMode: "vibe"` the plugin rejects it and the park fails (ARCHITECTURE §4.6), so
+    // every other run allows the bridged tools explicitly.
     ...(args.permission === "default"
       ? {}
       : {
           permissions: [
             { action: "subagent", resource: "general", effect: "allow" },
             { action: "skill", resource: "*", effect: "allow" },
+            ...(args.permission === "ask"
+              ? [
+                  { action: "shell", resource: "*", effect: "ask" },
+                  { action: "edit", resource: "*", effect: "ask" },
+                ]
+              : []),
           ],
         }),
   })
@@ -535,6 +588,12 @@ async function main() {
   let modelSet = null
   let stuck = false
   let stopReason = null
+  // `--answer` and `--linger-ms` state: written into summary.json from the finally block.
+  const asks = []
+  const askSessions = new Set()
+  const askRouteStatus = new Map()
+  let answerTimer
+  let lingerFrom = 0
 
   try {
     let healthy = false
@@ -562,6 +621,54 @@ async function main() {
     }
     if (!parentId) throw new Error(`could not create a session after ${attempt} attempts (see ${serveLog})`)
     whisper(`parent session ${parentId}`)
+
+    // `--answer` and `--permission ask`: every ask the sessions the run lists publish, answered
+    // in the order the rig first observes them, each after the delay measured from that
+    // observation. Polled off the main loop because an ask can arrive while the run is still
+    // waiting for activation or the catalogue.
+    askSessions.add(parentId)
+    if (answers.length > 0 || args.permission === "ask") {
+      let answering = false
+      answerTimer = setInterval(async () => {
+        if (answering) return
+        answering = true
+        try {
+          for (const sessionID of askSessions) {
+            const listed = await pendingPermissions(api, sessionID)
+            // A dead route is not "no asks": said once per status, not once per 500 ms.
+            if (askRouteStatus.get(sessionID) !== listed.status) {
+              if (listed.status !== 200) whisper(`permission list for ${sessionID}: status ${listed.status}`)
+              askRouteStatus.set(sessionID, listed.status)
+            }
+            if (listed.status !== 200) continue
+            for (const request of listed.asks) {
+              const requestID = request.id ?? request.requestID
+              let ask = asks.find((entry) => entry.sessionID === sessionID && entry.requestID === requestID)
+              if (ask === undefined) {
+                ask = { sessionID, requestID, action: request.action, resources: request.resources, askedAt: now(), answeredAt: null, reply: null, status: null }
+                asks.push(ask)
+                whisper(`ask ${requestID} in ${sessionID} ${request.action} ${JSON.stringify(request.resources)}`)
+              }
+              if (ask.reply !== null) continue
+              const reply = answers[asks.indexOf(ask)]
+              if (reply === undefined || Date.now() - Date.parse(ask.askedAt) < answerDelayMs) continue
+              const answered = await replyPermission(api, sessionID, requestID, reply)
+              ask.status = answered.status
+              // Only a 2xx is an answer: anything else stays open and is retried next tick.
+              if (answered.status >= 200 && answered.status < 300) {
+                ask.reply = reply
+                ask.answeredAt = now()
+              }
+              whisper(`ask ${requestID} answered ${reply} -> ${answered.status}`)
+            }
+          }
+        } catch {
+          /* the next tick retries */
+        } finally {
+          answering = false
+        }
+      }, 500)
+    }
 
     // OpenCode loads a plugin when the directory first needs it, and a session alone does not:
     // the load happens on the first prompt (measured on 2.4.3). So the prompt is posted first,
@@ -691,6 +798,8 @@ async function main() {
       for (const session of sessions) {
         const sessionId = session?.id
         if (!sessionId) continue
+        // The answer poller follows every session the run lists, children included.
+        askSessions.add(sessionId)
         const model = modelOf(session)
         if (model !== undefined) observed.add(model)
         const messages = (await api("GET", `/session/${sessionId}/message`)).json?.data ?? []
@@ -732,8 +841,14 @@ async function main() {
       if (answered && turnEnded && !busy) {
         idle += 1
         if (idle >= 3) {
-          stopReason = "the parent turn ended"
-          break
+          // `--linger-ms`: a background result arrives as a new turn after the parent's
+          // ended, so the run keeps watching until the window is over. A later turn that
+          // is still running holds the run open past it, and its end re-arms this check.
+          if (lingerFrom === 0) lingerFrom = Date.now()
+          if (Date.now() - lingerFrom >= lingerMs) {
+            stopReason = "the parent turn ended"
+            break
+          }
         }
       } else {
         idle = 0
@@ -756,6 +871,7 @@ async function main() {
     }
     whisper(`done (${stopReason ?? "deadline"}); transcript ${transcript}; serve log ${serveLog}`)
   } finally {
+    if (answerTimer !== undefined) clearInterval(answerTimer)
     kill()
     await sleep(1500)
     // Keep the artefacts readable after the server is gone, and say what the budget saw.
@@ -807,6 +923,11 @@ async function main() {
       modelBudgetViolations: [...outside, ...levelViolations],
       stuckInSelfWait: stuck,
       stoppedBecause: stopReason,
+      toolMode: args.toolMode ?? null,
+      lingerMs,
+      parentTurnEndedAt: lingerFrom === 0 ? null : new Date(lingerFrom).toISOString(),
+      turnEnds: turnEnds(tapText()),
+      permissions: asks,
       sessions: sessionsSeen.map((session) => ({
         id: session?.id,
         title: session?.title,
