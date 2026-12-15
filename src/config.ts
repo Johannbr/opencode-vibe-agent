@@ -178,6 +178,17 @@ export function isToolMode(value: unknown): value is ToolMode | undefined {
 export const OPENCODE_META_TOOLS: ReadonlySet<string> = new Set(["search_tool_functions", "run_typescript"])
 
 /**
+ * The name of the private stdio MCP server that exposes the allowlisted host
+ * tools to Vibe. Vibe announces its tools as `mcp_<name>.<tool>` with the name
+ * sanitised, so this name fixes the wire prefix the permission relay matches.
+ */
+export const BRIDGE_SERVER = "opencode-host"
+
+/** That name as Vibe writes it, and the prefix it puts in front of every bridged tool. */
+const BRIDGE_NAME = BRIDGE_SERVER.replaceAll(/[^A-Za-z0-9_]/g, "_")
+export const BRIDGE_PREFIX = `mcp_${BRIDGE_NAME}`
+
+/**
  * The child environment `"opencode"` mode sets on `vibe-acp` (the spike in
  * `docs/spikes/0.5.0-native-mode.md`, Q1 and Q2): the six levers measured there, and nothing else.
  * It is merged over the user's own environment, so their `VIBE_*` variables are left alone in
@@ -191,7 +202,7 @@ export const OPENCODE_META_TOOLS: ReadonlySet<string> = new Set(["search_tool_fu
  * is why the note tells the model the bridged names instead of steering it to Vibe's tools.
  */
 export const OPENCODE_TOOL_ENV = {
-  VIBE_ENABLED_TOOLS: JSON.stringify(["opencode_host_*"]),
+  VIBE_ENABLED_TOOLS: JSON.stringify([`${BRIDGE_NAME}_*`]),
   VIBE_DISABLED_TOOLS: JSON.stringify([
     "bash",
     "git_bash",
@@ -307,7 +318,7 @@ export const TOOL_STEERS: Readonly<Record<string, string>> = {
  */
 function subagentSteer(mode: ToolMode): string {
   const wait = mode === "vibe" ? ", including with your own wait tool" : ""
-  const execute = mode === "vibe" ? "`execute`" : "`mcp_opencode_host.execute`"
+  const execute = mode === "vibe" ? "`execute`" : `\`${BRIDGE_PREFIX}.execute\``
   return (
     "The child runs in the background and its result arrives as a new message only after this turn ends. " +
     `Do not wait or poll for it${wait}: finish your remaining steps and end the turn. ` +
@@ -398,13 +409,6 @@ export function isContainment(value: unknown): value is "job" | "taskkill" | und
 export const CONTAINMENT_REFUSAL = 'vibe-agent: the `containment` plugin option must be "job" or "taskkill"'
 
 /**
- * The name of the private stdio MCP server that exposes the allowlisted host
- * tools to Vibe. Vibe announces its tools as `mcp_<name>.<tool>` with the name
- * sanitised, so this name fixes the wire prefix the permission relay matches.
- */
-export const BRIDGE_SERVER = "opencode-host"
-
-/**
  * Where the model is told it runs (ARCHITECTURE §4.6): the paragraph every seed's
  * `<opencode-system>` block opens with, bridge on or off. Live, a session that had never
  * been told OpenCode was its host answered "/usage isn't a command this session supports",
@@ -440,7 +444,7 @@ export const VIBE_IDENTITY =
  * naming tools that do not exist.
  */
 export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: string): string {
-  const prefix = `mcp_${BRIDGE_SERVER.replaceAll(/[^A-Za-z0-9_]/g, "_")}`
+  const prefix = BRIDGE_PREFIX
   const shell =
     tools.includes("shell") && mode === "opencode"
       ? ` For a long command call ${prefix}.shell with a \`timeout\` below 45000 ms — 5000 is a good default — ` +

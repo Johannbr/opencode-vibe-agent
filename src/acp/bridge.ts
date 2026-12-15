@@ -23,7 +23,7 @@ import { connect, createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { BRIDGE_SERVER } from "../config.ts"
+import { BRIDGE_PREFIX, BRIDGE_SERVER } from "../config.ts"
 import { SWEEP_LIMIT } from "../temp.ts"
 
 /**
@@ -288,7 +288,7 @@ export class Bridge {
    * permission relay matches against the announced tool name.
    */
   get prefix(): string {
-    return `mcp_${BRIDGE_SERVER.replaceAll(/[^A-Za-z0-9_]/g, "_")}.`
+    return `${BRIDGE_PREFIX}.`
   }
 
   /**
