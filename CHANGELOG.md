@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4] — 2026-12-15
+
+### Fixed
+
+- **A Vibe install missing `cryptography.exceptions` is named at activation.** Vibe's MCP client imports that module;
+  when it is absent, every MCP server is isolated, including this plugin's host-tool bridge, while Vibe's own turns
+  still run. The plugin now probes the interpreter its launcher names and raises one `error` notice with the reinstall
+  command, instead of leaving a session without tools and no explanation. The probe is bounded; a missing interpreter,
+  a timeout or an unrelated failure stays silent, so it cannot warn about the wrong thing.
+
+- **A Vibe sub-agent's tool ask reaches OpenCode.** Vibe does not stream a sub-agent's tool calls, so the permission
+  request is the only place the invocation appears. The relay used to require a streamed announcement and refused the
+  ask, which surfaced as `tool_denied` inside `agents.spawn`. It now maps the `rawInput` and `_meta.tool_name` on the
+  request once the session check passes; an ask with neither is still refused.
+
 ## [0.4.3] — 2026-12-15
 
 ### Added
