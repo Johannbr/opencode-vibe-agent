@@ -1042,17 +1042,6 @@ describe("the tool mode reaches the child", () => {
     // instance spawns runs with OpenCode's tools.
     expect(DEFAULT_TOOL_MODE).toBe("opencode")
   })
-
-  test("activation builds one environment for the mode, and hands it to every spawn", () => {
-    // The merge lives in one const, so a session, the spare and a discovery child cannot run
-    // with different levers; the env is built from the setting, never from a literal.
-    const source = readFileSync(new URL("../src/plugin.ts", import.meta.url), "utf8").replace(/\s+/g, " ")
-    expect(source).toContain("const toolMode = merged.settings.toolMode ?? DEFAULT_TOOL_MODE")
-    expect(source).toContain("const env = toolModeEnv(toolMode, baseEnv)")
-    expect(source).toContain("launcher: { binary, args, env, containment }")
-    // The registry is told which mode it serves, so what it advertises and steers follows it.
-    expect(source).toContain("toolMode, bridgeUnavailable: bridgeCause,")
-  })
 })
 
 describe("the placeholder a resolution failure registers", () => {

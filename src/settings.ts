@@ -207,7 +207,7 @@ export function parseSettings(text: string): ParsedSettings {
         break
       }
       case "toolMode": {
-        if (raw !== "opencode" && raw !== "vibe") {
+        if (!isToolMode(raw)) {
           warnings.push('"toolMode" must be "opencode" or "vibe", so it is ignored')
           break
         }

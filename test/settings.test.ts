@@ -171,7 +171,6 @@ describe("a settings file", () => {
     expect(parsed.warnings[0]).toContain(expected)
   })
 
-
   test("a bad value does not take the good ones with it", () => {
     const parsed = parseSettings('{ "prestart": "yes", "binary": "/opt/vibe-acp", "zzz": 1 }')
     expect(parsed.settings).toEqual({ binary: "/opt/vibe-acp" })
