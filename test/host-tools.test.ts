@@ -485,6 +485,9 @@ describe("the bridge attach", () => {
     await waitFor(() => (h.entries("mcp-tools").length > 0 ? true : undefined))
     expect(h.entries("mcp-spawn")).toHaveLength(1)
     expect(h.entries("mcp-tools")[0]!.tools).toEqual(["subagent"])
+    // One info line on the session's open says what was bridged: no toast, and the set
+    // itself is what a report needs when a subagent sees a narrower one than its parent.
+    expect(h.notified).toContainEqual({ level: "info", message: "tools.bridged session-1 subagent" })
     await h.dispose()
 
     // A reload declares the same server on session/load — with a token of that

@@ -4,6 +4,47 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.5] — 2026-12-15
+
+### Added
+
+- **The host tools a Vibe session received are written when it opens.** The bridge advertises whatever that request
+  passed, so the set is per session and a subagent's can be narrower than the root's. One `info` line —
+  `tools.bridged <sessionID> <names>`, or `(none)` — in `opencode-vibe-agent.log` is now that reading, and the README
+  says a subagent session can carry fewer host tools than the one that started it.
+
+### Fixed
+
+- **A checkpoint OpenCode applied continues the Vibe session instead of restarting it.** The plan required a witnessed
+  checkpoint to have swallowed user messages or to be followed by an ask; one produced by the background precompute
+  covers exactly what Vibe was delivered, matches neither, and the turn used to start a fresh session. It now continues,
+  and the checkpoint itself is what the turn delivers when nothing follows it. Where a restart is still owed, the log
+  says why the checkpoint could not be placed — `compaction.unplaced` with `reason` `unverified`, `reverted`, `foreign`,
+  `not-witnessed`, `lineage-moved` or `not-extended` — and a checkpoint this session already delivered is not reported
+  again on the turns that follow it.
+- **A summary the compaction hook captured is keyed by what a message says.** `messageKey` hashed the host message's
+  whole `content`, so a request whose parts carried different metadata — part ids, provider options — read as a new
+  message, the held summary went unused and Vibe could be asked for a second `/compact` over one lineage. The key is
+  now the role and the lines the message renders to.
+- **The session queue is no longer released while a cancelled `/compact` is still running.** When Vibe answered with
+  summary text before the hook's interrupt, the captured summary returned at once: the queue opened under a command
+  still in flight, a turn behind it could meet the orphan-refusal backoff, and the command's trailing updates were read
+  by no capture. The queue body now waits for the cancellation to settle, retires a child that ignores it at the
+  containment bound, and uses the summary that already arrived.
+- **A Vibe session held by another live process is named as that, not as a lost log.** `session/load` answering
+  `Session is already open` matched none of the phrases the refusal looked for, so it was reported as a session whose
+  journal had been removed. The busy pattern now covers that wording, and the refusal names the other owner as what has
+  to be closed before a retry.
+- **A picture the prompt could not send names the file and the reason.** One `warning` per dropped image per prompt: an
+  unsupported type, an invalid payload, the 10 MiB limit, or the eight-block limit for one prompt. The session remembers
+  what it named, so a later turn that re-sends the same history says nothing again, and the transcript's
+  `[attachment: …]` label is unchanged because the lineage hash covers it.
+
+### Thanks
+
+@martinderm for the two host-ergonomics reports behind the `Session is already open` wording and the bridged-tool log
+line, and for the rejected-image note that became the per-drop warning.
+
 ## [0.4.4] — 2026-12-15
 
 ### Fixed
