@@ -172,8 +172,8 @@ describe("the toolMode option", () => {
   test("the refusal names the cause, and the mode that needs no bridge", () => {
     expect(bridgeRefusal("the bridge did not say hello after `session/new`")).toBe(
       'vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (the bridge did not ' +
-        'say hello after `session/new`). Set "toolMode": "vibe" in vibe-agent.json to use Vibe' +
-        "'s own tools.",
+        'say hello after `session/new`). Set "toolMode": "vibe" (plugin option or vibe-agent.json) to use ' +
+        "Vibe's own tools.",
     )
   })
 })

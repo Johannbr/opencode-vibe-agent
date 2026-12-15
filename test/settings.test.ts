@@ -160,9 +160,6 @@ describe("a settings file", () => {
     ['{ "binary": 7 }', '"binary" must be a non-empty string, so it is ignored'],
     ['{ "args": ["--x", 1] }', '"args" must be an array of strings, so it is ignored'],
     ['{ "bridgeBinary": false }', '"bridgeBinary" must be a non-empty string, so it is ignored'],
-    // `"vibe"` mode is the one where a host name Vibe already has can never be bridged; the
-    // default mode bridges it, so the refusal has to name the mode it applies to.
-    ['{ "toolMode": "vibe", "hostTools": ["bash"] }', '"hostTools" is not usable: "bash"'],
     ['{ "toolMode": "fast" }', '"toolMode" must be "opencode" or "vibe", so it is ignored'],
     ['{ "hostTools": "subagent" }', '"hostTools" must be null or an array of host tool names, so it is ignored'],
     ['{ "idleTimeout": -1 }', '"idleTimeout" must be a number of minutes or false, so it is ignored'],
@@ -174,15 +171,6 @@ describe("a settings file", () => {
     expect(parsed.warnings[0]).toContain(expected)
   })
 
-  test("`hostTools` is judged against the mode the file declares, whatever order it writes them", () => {
-    // The mode is a fact about every entry, not about the line it happens to precede, so it is
-    // read before the loop: `bash` is a legal bridge in the default mode and never in `"vibe"`.
-    expect(parseSettings('{ "hostTools": ["bash"], "toolMode": "vibe" }').warnings).toEqual([
-      '"hostTools" is not usable: "bash" in `hostTools` is never bridged: Vibe already has a native tool for it, ' +
-        "and the delegation tool you may mean is `subagent`",
-    ])
-    expect(parseSettings('{ "hostTools": ["bash"] }').warnings).toEqual([])
-  })
 
   test("a bad value does not take the good ones with it", () => {
     const parsed = parseSettings('{ "prestart": "yes", "binary": "/opt/vibe-acp", "zzz": 1 }')
@@ -304,6 +292,29 @@ describe("what outranks what", () => {
 
   test("an absent file-only option says nothing", () => {
     expect(resolveOptions({ pluginOptions: {}, file: parseSettings("{}"), path }).warnings).toEqual([])
+  })
+
+  test("`hostTools` is judged once the mode is settled, whichever place set the mode", () => {
+    // Whether a host name Vibe already has can be bridged is a fact about the mode, and the mode
+    // may come from the options while the list comes from the file. Decoding the list alone
+    // cannot know that, and activation must never throw on a settings file: one warning, and the
+    // key is as good as absent.
+    const path = "/home/u/.config/opencode/vibe-agent.json"
+    const judged = resolveOptions({
+      pluginOptions: { toolMode: "vibe" },
+      file: parseSettings('{ "hostTools": ["bash"] }'),
+      path,
+    })
+    expect(judged.settings.hostTools).toBeUndefined()
+    expect(judged.warnings).toEqual([
+      'vibe-agent: "hostTools" is not usable: "bash" in `hostTools` is never bridged: Vibe already has a native ' +
+        "tool for it, and the delegation tool you may mean is `subagent`",
+    ])
+    // The same list under the default mode is a legal bridge: `bash` is the only shell that
+    // session can call, because Vibe's own is off.
+    expect(resolveOptions({ pluginOptions: {}, file: parseSettings('{ "hostTools": ["bash"] }'), path }).warnings).toEqual([])
+    // `parseSettings` judges the shape only; what the names mean is not its question.
+    expect(parseSettings('{ "toolMode": "vibe", "hostTools": ["bash"] }').warnings).toEqual([])
   })
 
   test("`toolMode` works from either place, and the file wins", () => {

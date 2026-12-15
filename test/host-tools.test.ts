@@ -1657,9 +1657,9 @@ describe("the opencode tool mode", () => {
   })
 
   const NOTE = (names: string, shell: string, tail: string) =>
-    "This block's tools and skills are OpenCode's: every tool you have is one of these, called by its exact " +
-    `name — ${names}. Never sleep or poll.${shell} After starting background work, end the turn: the result ` +
-    `arrives as a new message.${tail}`
+    "This block's tools and skills are OpenCode's: use the tools named here, by their exact name — " +
+    `${names}. Vibe's own tools are off in this session, and a call to one is denied. Never sleep or poll.` +
+    `${shell} End the turn: the result arrives as a message.${tail}`
 
   test.each([
     [
@@ -1667,7 +1667,8 @@ describe("the opencode tool mode", () => {
       ["read", "shell"],
       NOTE(
         "mcp_opencode_host.read, mcp_opencode_host.shell",
-        " For a long command use mcp_opencode_host.shell, which OpenCode moves to the background.",
+        " For a long command call mcp_opencode_host.shell with a `timeout` below 45000 ms — 5000 is a good " +
+          "default — because OpenCode moves the command to the background when that timeout expires.",
         "",
       ),
     ],
@@ -1709,7 +1710,7 @@ ${SYSTEM}`)])
     const result = await h.settle({ prompt: userPrompt("one") })
     const message =
       'vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (the bridge is not ' +
-      'running). Set "toolMode": "vibe" in vibe-agent.json to use Vibe' + "'s own tools."
+      'running). Set "toolMode": "vibe" (plugin option or vibe-agent.json) to use Vibe' + "'s own tools."
     // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
     expect((result.error as Error).message).toBe(message)
     // One sentence, twice: the stream error a user reads and the toast beside it, whose log line
@@ -1719,6 +1720,24 @@ ${SYSTEM}`)])
     ])
     expect(h.entries("start")).toHaveLength(0)
     expect(h.prompts()).toHaveLength(0)
+    await h.dispose()
+  })
+
+  test("a configured cause is the one the refusal names", async () => {
+    // Activation's cause wins over the generic one: it is the sentence that says which setting
+    // turned the bridge off, and the session has nothing to add to it.
+    const h = harness(
+      { turns: [] },
+      { hostTools: [], toolMode: "opencode", bridgeUnavailable: 'the "hostTools" option turns the bridge off' },
+    )
+    const result = await h.settle({ prompt: userPrompt("one") })
+    // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
+    expect((result.error as Error).message).toBe(
+      'vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (the "hostTools" ' +
+        'option turns the bridge off). Set "toolMode": "vibe" (plugin option or vibe-agent.json) to use Vibe' +
+        "'s own tools.",
+    )
+    expect(h.entries("start")).toHaveLength(0)
     await h.dispose()
   })
 

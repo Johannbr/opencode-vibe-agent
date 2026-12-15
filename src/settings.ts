@@ -141,12 +141,6 @@ export function parseSettings(text: string): ParsedSettings {
 
   const draft: Draft = {}
   const warnings: string[] = []
-  // `toolMode` is read before the loop: the file's own keys are judged in the order it writes
-  // them, and what the mode says decides whether a `hostTools` entry naming one of Vibe's own
-  // tools is usable. Absent is this build's default, which is what such an entry is judged
-  // against when the file names no mode itself.
-  const declared = file.toolMode
-  const mode: ToolMode = declared === "opencode" || declared === "vibe" ? declared : DEFAULT_TOOL_MODE
   // In the file's own order, so the warning reads the way the file does.
   for (const key of Object.keys(file)) {
     if (!SETTINGS_KEYS.has(key)) {
@@ -206,13 +200,9 @@ export function parseSettings(text: string): ParsedSettings {
           warnings.push('"hostTools" must be null or an array of host tool names, so it is ignored')
           break
         }
-        // The one authority on what may be bridged is `decideHostTools`, which activation
-        // runs too; here its refusal is a warning that keeps the rest of the file.
-        const refusal = hostToolsRefusal(value, mode)
-        if (refusal !== undefined) {
-          warnings.push(refusal)
-          break
-        }
+        // What the names mean is judged by `resolveOptions`, once the mode is settled: whether a
+        // host name Vibe already has can be bridged is a fact about the mode, and the mode may
+        // come from the options as well as from this file (§4.6).
         draft.hostTools = value
         break
       }
@@ -412,12 +402,23 @@ export function resolveOptions(input: ResolveInput): ResolvedOptions {
     } else draft.idleTimeout = value
   }
   // `toolMode` works from either place too, and a value that is neither mode earns its own
-  // warning instead of quietly running the default (§4.6). `null` is "not set", like the others.
+  // warning instead of quietly running the default (§4.6). `null` and `undefined` are both
+  // "not set", the reading `optionFailure` gives them.
   const toolMode = options.toolMode
-  if (draft.toolMode === undefined && toolMode !== undefined && toolMode !== null) {
-    if (!isToolMode(toolMode)) {
-      warnings.push('vibe-agent: the plugin option "toolMode" must be "opencode" or "vibe", so it is ignored')
-    } else draft.toolMode = toolMode
+  if (draft.toolMode === undefined && toolMode != null) {
+    if (isToolMode(toolMode)) draft.toolMode = toolMode
+    else warnings.push('vibe-agent: the plugin option "toolMode" must be "opencode" or "vibe", so it is ignored')
+  }
+  // `hostTools` is judged here, once the mode is settled (§4.6, §3.12): whether a name Vibe
+  // already has can be bridged depends on the mode, and the mode may come from the options. A
+  // list this mode cannot use is one warning and an absent key, never a throw at activation.
+  const mode = draft.toolMode ?? DEFAULT_TOOL_MODE
+  if (draft.hostTools !== undefined && draft.hostTools !== null) {
+    const refusal = hostToolsRefusal(draft.hostTools, mode)
+    if (refusal !== undefined) {
+      warnings.push(`vibe-agent: ${refusal}`)
+      draft.hostTools = undefined
+    }
   }
   // Not `?? null`: a null option is the operator's "no value", not a setting to refuse.
   for (const key of FILE_ONLY) {

@@ -211,7 +211,7 @@ export const OPENCODE_TOOL_ENV = {
  * The environment a `vibe-acp` child runs with in this mode. `"vibe"` mode gets the user's
  * environment untouched: their own `VIBE_*` levers are theirs, and 0.4.6 never overrode one.
  */
-export function toolModeEnv(mode: ToolMode, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function toolModeEnv(mode: ToolMode, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return mode === "vibe" ? env : { ...env, ...OPENCODE_TOOL_ENV }
 }
 
@@ -223,7 +223,7 @@ export function toolModeEnv(mode: ToolMode, env: NodeJS.ProcessEnv = process.env
 export function bridgeRefusal(cause: string): string {
   return (
     `vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (${cause}). ` +
-    'Set "toolMode": "vibe" in vibe-agent.json to use Vibe\'s own tools.'
+    'Set "toolMode": "vibe" (plugin option or vibe-agent.json) to use Vibe\'s own tools.'
   )
 }
 
@@ -417,33 +417,35 @@ export const VIBE_IDENTITY =
  * registered: a pointer to a skill that would not load is worse than none.
  *
  * Two modes, two notes. `"vibe"` mode's tools are Vibe's, and the note says where to reach
- * OpenCode's, one description at a time. `"opencode"` mode has no tools of its own at all —
- * `OPENCODE_TOOL_ENV` switches Vibe's off — so the note names every bridged tool that is
- * advertised at seed time, and says the two things a model cannot guess: a background result
- * arrives as a message, never inside the turn, and `shell` is how a long command is run
- * because OpenCode moves it to the background by itself (the spike, Q6). The names are the
- * exact ones the bridge advertises, because a deferred tool the model does not already know
- * is one it has no way to call.
+ * OpenCode's, one description at a time. `"opencode"` mode keeps Vibe's own tools registered but
+ * denied, so its note names the bridged tools that are the only ones a turn can use, and says the
+ * two things a model cannot guess: a background result arrives as a message, never inside the
+ * turn, and a long command is `shell` with a `timeout` under 45000 ms, because OpenCode moves it
+ * to the background once that timeout expires (the spike, Q6, used 5000). The names are the exact
+ * ones the bridge advertises, because a deferred tool the model does not already know is one it
+ * has no way to call.
  *
  * The prefix is derived from the server name, so a renamed bridge cannot leave the note
  * naming tools that do not exist.
  */
 export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: string): string {
   const prefix = `mcp_${BRIDGE_SERVER.replaceAll(/[^A-Za-z0-9_]/g, "_")}`
+  const shell =
+    tools.includes("shell") && mode === "opencode"
+      ? ` For a long command call ${prefix}.shell with a \`timeout\` below 45000 ms — 5000 is a good default — ` +
+        "because OpenCode moves the command to the background when that timeout expires."
+      : ""
   const subject =
     mode === "vibe"
       ? `This block's tools and skills are OpenCode's: reach them through your ${prefix} tools, and read a bridged ` +
         "tool's description before its first call."
       : tools.length === 0
         ? `This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it.`
-        : `This block's tools and skills are OpenCode's: every tool you have is one of these, called by its exact ` +
-          `name — ${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.`
+        : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
+          `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}. Vibe's own tools are off in this session, and ` +
+          "a call to one is denied."
   const head =
-    mode === "vibe"
-      ? subject
-      : `${subject} Never sleep or poll.` +
-        (tools.includes("shell") ? ` For a long command use ${prefix}.shell, which OpenCode moves to the background.` : "") +
-        " After starting background work, end the turn: the result arrives as a new message."
+    mode === "vibe" ? subject : `${subject} Never sleep or poll.${shell} End the turn: the result arrives as a message.`
   if (skill === undefined) return head
   return `${head} Load a listed skill with ${prefix}.skill; read ${skill} before delegating, asking, or tracking todos.`
 }

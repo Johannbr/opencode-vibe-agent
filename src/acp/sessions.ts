@@ -354,9 +354,10 @@ const CANCEL_SETTLE_MS = 5_000
 /**
  * How long `"opencode"` mode waits for the bridge's hello once a session is open (§4.6). The
  * hello is not ordered against `session/new`'s answer: the spike's runs show it before that
- * answer in every run but one, and after it in that one, so the check cannot sit in `open`. What
- * it waits for is a local pipe connect, not a model call — two seconds is the budget, and it is
- * paid once per session because a hello is remembered.
+ * answer in every run but one, and after it in that one, so the check cannot sit in `open`.
+ * Two seconds is the bridge's own budget on the same pipe — `HOLD_MS` in `src/bridge.mjs` holds
+ * `tools/list` that long for the plugin's list — so a hello this pipe has not carried by then is
+ * one it will not carry.
  */
 const BRIDGE_HELLO_GRACE_MS = 2_000
 
@@ -1538,6 +1539,8 @@ export class Sessions {
   private readonly hellos = new Set<string>()
   /** The one turn of a session waiting on that hello, so it stops waiting when it arrives. */
   private readonly helloWaiters = new Map<string, () => void>()
+  /** Sessions whose bridge missed the grace, so a dead one does not pay it on every turn. */
+  private readonly unheard = new Set<string>()
   /** Parked bridged calls, keyed `sessionID|rpcId`. */
   private readonly parks = new Map<string, Park>()
   private parkSeq = 0
@@ -2086,9 +2089,8 @@ export class Sessions {
     // `"opencode"` mode's tools are all bridged ones (§4.6): a bridge that is not there leaves
     // the session with nothing to call, so the turn is refused before a child is spawned, and
     // the sentence names the cause and the mode that needs no bridge at all.
-    if (this.mode === "opencode") {
-      if (this.bridge === undefined) throw this.refuseBridge("the bridge is not running")
-      if (this.options.bridgeUnavailable !== undefined) throw this.refuseBridge(this.options.bridgeUnavailable)
+    if (this.mode === "opencode" && (this.bridge === undefined || this.options.bridgeUnavailable !== undefined)) {
+      throw this.refuseBridge(this.options.bridgeUnavailable ?? "the bridge is not running")
     }
     // What the host offered this request; the bridge advertises the same set.
     if (this.bridge !== undefined && input.tools !== undefined) {
@@ -2131,6 +2133,7 @@ export class Sessions {
     this.pendingWakes.delete(sessionID)
     this.hellos.delete(sessionID)
     this.helloWaiters.delete(sessionID)
+    this.unheard.delete(sessionID)
     this.serving.delete(sessionID)
     this.tools.delete(sessionID)
     this.contexts.delete(sessionID)
@@ -4155,9 +4158,13 @@ export class Sessions {
    */
   private async requireBridge(entry: Entry): Promise<void> {
     if (this.mode !== "opencode" || this.hellos.has(entry.sessionID)) return
+    if (this.unheard.has(entry.sessionID)) {
+      throw this.refuseBridge("the bridge did not say hello after `session/new`")
+    }
     await new Promise<void>((resolve) => {
       const waiter = () => {
         clearTimeout(timer)
+        if (this.helloWaiters.get(entry.sessionID) === waiter) this.helloWaiters.delete(entry.sessionID)
         resolve()
       }
       const timer = setTimeout(waiter, BRIDGE_HELLO_GRACE_MS)
@@ -4165,6 +4172,7 @@ export class Sessions {
       this.helloWaiters.set(entry.sessionID, waiter)
     })
     if (this.hellos.has(entry.sessionID)) return
+    this.unheard.add(entry.sessionID)
     throw this.refuseBridge("the bridge did not say hello after `session/new`")
   }
 
@@ -4841,8 +4849,8 @@ export class Sessions {
     transport.tools(tools)
     // `"opencode"` mode's fence reads this (§4.6): until a hello, the session has no tools.
     this.hellos.add(sessionID)
+    this.unheard.delete(sessionID)
     this.helloWaiters.get(sessionID)?.()
-    this.helloWaiters.delete(sessionID)
   }
 
   /**

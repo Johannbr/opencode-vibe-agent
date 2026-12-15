@@ -22,6 +22,7 @@ import {
   VIBE_COMMANDS,
   VIBE_NOT_INSTALLED,
   VIBE_OUTDATED,
+  DEFAULT_TOOL_MODE,
   commandText,
 } from "../src/config.ts"
 import {
@@ -1036,6 +1037,12 @@ describe("the host-tool wiring", () => {
 })
 
 describe("the tool mode reaches the child", () => {
+  test("activation's default is `opencode`, the mode this build serves when nothing names one", () => {
+    // The value, not the wiring: with no `toolMode` in the file or the options, every child this
+    // instance spawns runs with OpenCode's tools.
+    expect(DEFAULT_TOOL_MODE).toBe("opencode")
+  })
+
   test("activation builds one environment for the mode, and hands it to every spawn", () => {
     // The merge lives in one const, so a session, the spare and a discovery child cannot run
     // with different levers; the env is built from the setting, never from a literal.

@@ -198,6 +198,11 @@ export interface HarnessOptions {
    * says `"opencode"` itself, so no case changes meaning by accident.
    */
   readonly toolMode?: ToolMode
+  /**
+   * The cause activation would report for a bridge it cannot use, handed through as `Sessions`
+   * receives it — the shape a `"opencode"` mode whose listener failed to bind has.
+   */
+  readonly bridgeUnavailable?: string
   /** The runtime that runs the bridge script; defaults to this process's own. */
   readonly bridgeBinary?: string
   /**
@@ -337,6 +342,7 @@ export function harness(script: unknown, options: HarnessOptions = {}): Harness 
   const hostTools = options.hostTools === undefined ? undefined : options.hostTools
   const sessions = new Sessions({
     toolMode: options.toolMode ?? "vibe",
+    bridgeUnavailable: options.bridgeUnavailable,
     launcher: {
       binary: process.execPath,
       args: [AGENT, scriptPath, logPath, dir],
