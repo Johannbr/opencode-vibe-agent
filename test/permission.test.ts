@@ -209,6 +209,25 @@ describe("the §4.2 mapping", () => {
     expect(map({ request: request({ tool: "bash", rawInput: {} }), ...binding }).kind).toBe("refuse")
   })
 
+  test("an unannounced sub-agent ask maps the invocation Vibe carries on it", () => {
+    // Vibe does not stream a sub-agent's tool calls, so the permission request is the
+    // only place the invocation appears (`vibe/acp/agent.py:_answer_callback`).
+    const sub: PermissionRequest = {
+      sessionId: "sess-1",
+      toolCall: {
+        toolCallId: "sub-1",
+        _meta: { tool_name: "read_file" },
+        rawInput: { filePath: "src/a.ts" },
+      },
+      options: [{ optionId: "allow_once" }],
+    }
+    expect(map({ request: sub, acpSessionId: "sess-1", calls: new Map(), location: CWD })).toEqual({
+      kind: "assert",
+      tool: "read_file",
+      checks: [{ action: "read", resources: ["src/a.ts"] }],
+    })
+  })
+
   test("a request whose tool name disagrees with the announcement is refused", () => {
     const announced = call("c1", "bash", { command: "ls" })
     const mismatched: PermissionRequest = {

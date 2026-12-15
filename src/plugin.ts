@@ -68,6 +68,7 @@ import {
   canonicalPath,
   locateNode,
   resolveRuntime,
+  runtimeHealth,
   type Runtime,
   type RuntimeFailure,
   type RuntimeResolution,
@@ -192,6 +193,14 @@ export default Plugin.define({
           `runtime.resolved ${resolved.runtime.binary}` +
             (resolved.runtime.version === undefined ? " (version unparsed)" : ` v${resolved.runtime.version}`),
         )
+        // A runtime whose own Python cannot import the module Vibe's MCP client needs
+        // starts, but every MCP server is isolated — including the host-tool bridge. The
+        // install is the problem, and only the user can repair it, so activation says so
+        // before a session silently loses tools (§2.4, §4.6).
+        const health = yield* Effect.promise(() => runtimeHealth(resolved.runtime.binary))
+        if (health.status === "broken") {
+          notifier.notify("error", health.message, { line: `runtime.unhealthy ${health.message}` })
+        }
       }
       // Soft on purpose (D8): a missing or too-old runtime is a model that explains the
       // fix, never a failed activation. Only a broken option fails activation.
