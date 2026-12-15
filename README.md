@@ -49,7 +49,7 @@ opencode plugin add opencode-vibe-agent
 ```
 
 The command installs the package from npm and adds it to your global OpenCode configuration. To pin a release, name it:
-`opencode plugin add opencode-vibe-agent@0.4.3`.
+`opencode plugin add opencode-vibe-agent@0.4.4`.
 
 To edit the configuration by hand instead, add the package to OpenCode's plugin list. Put it in
 `~/.config/opencode/opencode.json` for every project, or in `opencode.json` at the root of one project:
@@ -75,7 +75,7 @@ To stay on one release, pin the version in the specifier — OpenCode installs e
 
 ```json
 {
-  "plugins": ["opencode-vibe-agent@0.4.3"]
+  "plugins": ["opencode-vibe-agent@0.4.4"]
 }
 ```
 
@@ -113,6 +113,11 @@ activation (`[vibe-agent] runtime.resolved … v3.2.2`). When nothing is found �
 3.2.2 — activation still succeeds, with exactly one placeholder model (`vibe-agent/vibe-not-installed` or
 `vibe-agent/vibe-outdated`) whose reply is the command that fixes it, and the TUI shows the same sentence at startup.
 A user with no usable runtime can still select that model and read the fix.
+
+A runtime that resolves can still be installed incompletely. If its interpreter cannot import
+`cryptography.exceptions`, Vibe's MCP client isolates every MCP server, including this plugin's host-tool bridge.
+Activation raises an `error` notice naming the reinstall (`uv tool install --force mistral-vibe`, after quitting
+OpenCode); turns still run, but host tools stay unavailable until the runtime is repaired.
 
 `prestart` is on by default: at activation, once the runtime resolves, the plugin starts one `vibe-acp` for the
 directory this OpenCode instance opened and drives it through `initialize`, so the runtime's boot is already paid when
@@ -831,7 +836,7 @@ session the host's history stands for.
   so the first fork or revert after upgrading cannot name a journal entry and falls back; the counts exist from the next
   accepted prompt on, and nothing is refused either way.
 
-### Known limitations in 0.4.3
+### Known limitations in 0.4.4
 
 - **The first start with an empty cache runs one discovery pass before Vibe's models appear.** Each model's reasoning
   levels come from its own catalogue entry, so discovery does not switch Vibe to every model; a runtime that names no
