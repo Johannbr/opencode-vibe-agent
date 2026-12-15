@@ -220,7 +220,10 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   otherwise read as one the model was shown and was not; nothing about the payload joins it, since a size or a count
   would make the label depend on bytes the saved history no longer holds and a fork or a revert matches the request's
   render against the history's (§3.4). A document is not a dropped picture and keeps its plain label, and so does a
-  picture of an accepted type whose bytes did not travel. The runtime's answer is one for all of
+  picture of an accepted type whose bytes did not travel. Because the label cannot carry a reason drawn from the
+  payload, the reason is said once, out loud, as a `warning` notice naming the file and the reason — unsupported
+  type, over the size limit, over the per-prompt count — and the session remembers what it named, so a later turn that
+  re-sends the same history says nothing again (§3.11). The runtime's answer is one for all of
   its models, so it is never the only one: the catalogue's per-model `capabilities.vision: false` also forbids the
   advertisement, while a catalogue silent about a model leaves the runtime's answer standing, because an absent fact is
   not a refusal. Only what Vibe accepts is forwarded — its four media types, 10 MiB decoded, eight blocks per prompt —
@@ -286,9 +289,9 @@ history.
 
 A hook that is interrupted sends `session/cancel` to the child and answers `interrupted`, which the caller stores as the
 deterministic summary. The hook's `Effect.promise` owns that abort signal and is the only way out: there is no deadline
-on a `/compact`. An interrupt returns the fallback to the host at once; the queue body waits for the cancelled prompt
-within the containment bound, then retires a child that ignores `session/cancel`, so a compaction nobody reads cannot
-hold the session. A child the idle clock
+on a `/compact`. The answer waits until the cancelled prompt has settled, or until the containment bound retires a child
+that ignores `session/cancel`: the session queue is never released under a `/compact` still in flight. A summary that
+arrived before the interrupt is still used instead of the fallback. A child the idle clock
 retired is not a fallback either: the queue body spawns through `ensureClient` and opens the Vibe session through the
 normal `session/load` path (`open` with no `Live`, its fence check skipped) before sending `/compact`.
 
@@ -297,7 +300,8 @@ and its background precompute, which starts a summary near the threshold and hol
 (`packages/core/src/session/compaction.ts:359-425,499-530`; the hook cannot tell them apart). The precompute's result is
 stored with the anchor the host chose, and a later precompute replaces it when the tail after that anchor outgrows its
 share of the budget, or when a compaction/revert moved the history's first message. The plugin records the text, the
-identity of every message it covered and the delivered lineage it answered with. A later request reuses that text only
+identity of every message it covered (its role and rendered lines, not the metadata a host may rewrite) and the
+delivered lineage it answered with. A later request reuses that text only
 while the lineage has not advanced and the request still opens with those same messages — extended deterministically
 with newer asks when it carries more. A request that arrives during a live turn always falls back, and one that follows
 a delivered turn is a newer checkpoint and is compacted on its own; a request whose history the host replaced with the
@@ -380,10 +384,10 @@ request's own user messages are lined up against the delivered lineage by the ru
 everything delivered is provably behind the checkpoint, so the messages after them are the only ones the host still
 shows beside it. What the checkpoint swallowed — the ask whose turn had not run when automatic compaction fired — is
 delivered ahead of those, so the session Vibe already has answers the message the host no longer shows. A checkpoint
-whose messages do not extend the delivered lineage, and one that leaves nothing to deliver, are the seed above: the
-seeded prompt carries the checkpoint as text, and nothing is guessed. The second shape is the ordinary auto compaction
-of a short conversation: the checkpoint is taken before the new ask enters the history and keeps that ask inside its own
-text, so the seed still carries it and the turn still answers it — at the price of a fresh Vibe session for that turn.
+whose messages do not extend the delivered lineage is the seed above: the seeded prompt carries the checkpoint as text,
+and nothing is guessed; the turn writes the reason it could not place it. A checkpoint this process witnessed continues
+even when it swallowed nothing and no ask follows it: the checkpoint itself is the one message the turn delivers, to
+the session that already holds what it summarizes, rather than a fresh Vibe session.
 
 That line is held in memory only: the delivered count and hash the row already keeps, and the swallowed messages
 themselves until the turn that delivers them. A plugin restart between a compaction and its turn restarts the session
@@ -936,7 +940,10 @@ That name is random for each generation and carries no
 secret, because a pipe name is listable; the name is in the bridge's argv, so a descriptor cached from an older
 generation never attaches a stale process. A listener that cannot bind is not a failed activation: it is a
 `hostTools.disabled` line naming the endpoint and the platform's error, the bridge is closed, no session declares the
-server, and the provider keeps serving ordinary requests (§2.4). The token that authenticates a connection is
+server, and the provider keeps serving ordinary requests (§2.4). What one session actually received is written once per
+Vibe session as an `info` notice — `tools.bridged <sessionID> <names>`, `(none)` when it advertises nothing — because
+the set is the host's per request and a subagent's request can carry fewer tools than the root's, so a report of what
+was bridged cannot be assembled from the configuration. The token that authenticates a connection is
 HMAC-SHA256 of the session id under a per-generation secret, and it travels only in the environment of that session's
 MCP server entry — never in argv, which a process listing shows. A `hello` that names another session is refused and
 the connection is closed before it is bound, so one session's bridge speaks for that session alone.

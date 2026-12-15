@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
 import { AGENT_HEADER, KIND_HEADER, ROUTE_HEADER, SESSION_HEADER, STORAGE_SESSION } from "../src/config.ts"
-import { NOTICE, followUp, transcript } from "../src/model/prompt.ts"
+import { MAX_IMAGE_BYTES, NOTICE, followUp, transcript } from "../src/model/prompt.ts"
 import { finishReason, type FinishReason } from "../src/model/convert.ts"
 import { readPrices } from "../src/model/pricing.ts"
 import type { HistoryMessage } from "../src/acp/sessions.ts"
@@ -891,6 +891,21 @@ describe("A6 persistence", () => {
     const h = harness({ load: { error: "HarnessSessionBusyError: session is leased" }, turns: [] }, { storage })
     const result = await h.settle({ prompt: userPrompt("one") })
     expect(String((result.error as Error).message)).toContain("owned by another live process")
+    expect(h.prompts()).toHaveLength(0)
+    await h.dispose()
+  })
+
+  test("Vibe's `Session is already open` is another owner, not a lost log", async () => {
+    const storage = new MemoryStorage()
+    seeded(storage, userPrompt("one"))
+    // The exact message a second process names the session with: the journal is intact, the
+    // session is simply still held.
+    const h = harness({ load: { error: "Session is already open" }, turns: [] }, { storage })
+    const result = await h.settle({ prompt: userPrompt("one") })
+    const message = String((result.error as Error).message)
+    expect(message).toContain("owned by another live process")
+    expect(message).toContain("Session is already open")
+    expect(message).not.toContain("log may have been removed")
     expect(h.prompts()).toHaveLength(0)
     await h.dispose()
   })
@@ -3581,6 +3596,40 @@ describe("reconciling a stranded marker", () => {
     await h.dispose()
   })
 
+  test("a marker whose two counts are equal is proven by the text it dispatched", async () => {
+    // What a checkpoint turn leaves: it delivers the checkpoint in place of the prefix the
+    // host no longer shows, so the count it advances from and the count it advances to are
+    // the same and the payload is empty. Only the text the prompt carried can prove the
+    // arrival, and the row records it.
+    const storage = new MemoryStorage()
+    const sent = transcript(conversation("checkpoint")).users[0]!
+    storage.values.set(STORAGE_SESSION + "session-1", {
+      vibeSessionId: FIRST,
+      seen: seenOf(conversation("one", "two"), 1),
+      messages: 1,
+      inflight: { ...seenOf(conversation("one", "two"), 1), messages: 1, sent },
+    })
+    const h = harness(
+      {
+        load: {
+          replay: [
+            { accept: transcript(conversation("one")).seed, messageId: "u1" },
+            { accept: sent, messageId: "u2" },
+          ],
+        },
+        turns: [[{ text: "b" }]],
+      },
+      { storage },
+    )
+
+    const next = await h.settle({ prompt: conversation("one", "two") })
+    expect(next.error).toBeUndefined()
+    expect(h.prompts()).toHaveLength(1)
+    expect(h.prompts()[0]).toContain("two")
+    expect(h.prompts()[0]).not.toContain("one")
+    await h.dispose()
+  })
+
   test("a command marker is proven by the count alone, because it added no message", async () => {
     // The row an aborted command turn leaves: the runtime answered nothing, and the user
     // message it was sent is not in the history — the replay holds the message before it
@@ -3952,7 +4001,12 @@ describe("attached images", () => {
         role: "user",
         content: [
           { type: "text", text: "many" },
-          ...Array.from({ length: 9 }, () => ({ type: "file" as const, mediaType: "image/png", data: PNG })),
+          ...Array.from({ length: 9 }, (_, index) => ({
+            type: "file" as const,
+            mediaType: "image/png",
+            filename: `shot-${index + 1}.png`,
+            data: PNG,
+          })),
         ],
       },
     ]
@@ -3964,6 +4018,39 @@ describe("attached images", () => {
     // Every attachment is still named in the text, so the ninth is degraded to its
     // label rather than lost: nine labels means ten split parts.
     expect(String(blocks[0]!.text).split("[attachment: image/png]")).toHaveLength(10)
+    // The ninth is named once, with the reason: the drop is no longer silent.
+    expect(h.notified.filter((entry) => entry.level === "warning").map((entry) => entry.message)).toEqual([
+      'The image "shot-9.png" was not sent to Vibe: over the 8-image limit for one prompt.',
+    ])
+    await h.dispose()
+  })
+
+  test("every picture the prompt cannot send is named once, with its reason", async () => {
+    const h = harness({ imageCapability: true, turns: [[{ text: "a" }], [{ text: "b" }]] })
+    const prompt = (said: string): LanguageModelV3Prompt => [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: said },
+          { type: "file", mediaType: "image/avif", filename: "poster.avif", data: PNG },
+          { type: "file", mediaType: "image/png", filename: "huge.png", data: new Uint8Array(MAX_IMAGE_BYTES + 1) },
+          { type: "file", mediaType: "image/png", filename: "broken.png", data: "not base64!!" },
+        ],
+      },
+    ]
+    await h.settle({ prompt: prompt("first") })
+    expect(h.notified.filter((entry) => entry.level === "warning").map((entry) => entry.message)).toEqual([
+      'The image "poster.avif" was not sent to Vibe: unsupported type.',
+      'The image "huge.png" was not sent to Vibe: over the size limit.',
+      'The image "broken.png" was not sent to Vibe: invalid payload.',
+    ])
+    // The text label itself is unchanged, because the lineage hash covers it.
+    expect(String(sent(h)[0]!.text)).toContain("[attachment: image/avif, not sent: unsupported type]")
+
+    // The rewritten text seeds the same pictures again; each was already named, so the
+    // re-sent history says nothing.
+    await h.settle({ prompt: prompt("rewritten") })
+    expect(h.notified.filter((entry) => entry.level === "warning")).toHaveLength(3)
     await h.dispose()
   })
 

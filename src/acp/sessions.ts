@@ -34,6 +34,7 @@ import {
 } from "../config.ts"
 import { sanitize } from "../redact.ts"
 import type { NoticeOptions } from "../notify.ts"
+import type { NoticeLevel } from "../notices.ts"
 import { cleanTitle } from "../title.ts"
 import { extendSummary, type CompactMessage } from "./compaction.ts"
 import { settles, stopAll, type SpawnSeam, type Teardown } from "../runtime/process.ts"
@@ -79,6 +80,7 @@ import {
   requestKey,
   seedEndsWith,
   storedUser,
+  textOf,
   transcript,
   type BranchHistoryMessage,
   type ImageBlock,
@@ -253,7 +255,7 @@ export interface SessionOptions {
    * the stream error it becomes, and that marker is `Notifier`'s to compose, not a refusal's
    * to repeat.
    */
-  readonly notify?: (level: "warning" | "error", message: string, options?: NoticeOptions) => void
+  readonly notify?: (level: NoticeLevel, message: string, options?: NoticeOptions) => void
   /**
    * The `allowPayg` setting from `vibe-agent.json` (§5, §3.12). `false` refuses a turn before it
    * is sent while the last reading of the account says the allowance is spent; absent follows
@@ -659,7 +661,7 @@ interface Entry {
    * the row predates that count.
    */
   unverified?: {
-    readonly inflight: Seen & { readonly wakes?: readonly string[] }
+    readonly inflight: Seen & { readonly wakes?: readonly string[]; readonly sent?: string }
     readonly prior?: Seen
     readonly messages?: number
     /** Every wake id the row claims, committed plus in-flight. */
@@ -719,12 +721,22 @@ interface Entry {
    * compacting a Vibe session whose history is already compacted.
    */
   compacted?: { readonly summary: string; readonly keys: ReadonlyArray<string>; readonly covered: number }
+  /**
+   * The dropped pictures this session has already named, keyed by file and reason. A later
+   * turn that re-sends the same history finds them here and says nothing again (§3.2).
+   */
+  warnedImages?: Set<string>
   live?: Live
 }
 
-/** One request message's identity, for telling the checkpoint Vibe compacted from a later one. */
+/**
+ * One request message's identity, for telling the checkpoint Vibe compacted from a later one.
+ * Only the role and the lines the message renders to are hashed: `content` also carries
+ * metadata a host may rewrite between requests (provider options, part ids), and a key that
+ * moved with it would read the same message as a new one and compact the session twice.
+ */
 function messageKey(message: CompactMessage): string {
-  return createHash("sha1").update(JSON.stringify([message.role, message.content])).digest("hex")
+  return createHash("sha1").update(JSON.stringify([message.role, textOf(message.content)])).digest("hex")
 }
 
 /** Whether a request still opens with the messages a summary covered. */
@@ -1754,17 +1766,17 @@ export class Sessions {
           aborted.then(() => ({ settled: false as const })),
         ])
         if (!first.settled) {
-          // The host is gone: use a summary that already arrived, otherwise let the cancel
-          // settle the prompt. A child that ignores it is retired, so the session queue
-          // cannot stay held by a compaction nobody reads; that bound is containment, not a
-          // deadline on `/compact`.
-          const captured = this.compactedSummary(entry, capture, messages)
-          if (captured !== undefined) return captured
+          // The host is gone: the cancelled prompt must settle before this queue body ends.
+          // Returning a summary that already arrived would release the queue while the
+          // `/compact` still runs, so a turn queued behind it can meet the orphan-refusal
+          // backoff and its trailing updates are read by no capture. A child that ignores
+          // the cancel is retired at the containment bound; that bound is containment, not a
+          // deadline on `/compact`, and the summary that already arrived is still used.
           if (!(await settles(prompt, this.options.cancelSettleMs ?? CANCEL_SETTLE_MS))) {
             await this.retire(entry, "immediate")
           }
-          const late = this.compactedSummary(entry, capture, messages)
-          if (late !== undefined) return late
+          const captured = this.compactedSummary(entry, capture, messages)
+          if (captured !== undefined) return captured
           return { reason: "interrupted" }
         }
       } catch (error) {
@@ -1976,7 +1988,10 @@ export class Sessions {
     }
     if (!extendsDelivered(entry.seen, keys)) {
       entry.checkpoint = undefined
-      this.note("compaction.unplaced", { sessionID, delivered: entry.seen.count })
+      // The host's request does not carry the lineage this session has delivered, so the
+      // checkpoint describes a history Vibe does not hold and nothing is remembered. It is
+      // the same event a plan reports, so it carries the same field.
+      this.note("compaction.unplaced", { sessionID, delivered: entry.seen.count, reason: "not-extended" })
       return
     }
     entry.checkpoint = { seen: entry.seen, users: messages.slice(entry.seen.count) }
@@ -2426,6 +2441,11 @@ export class Sessions {
     // request decides — which user messages it carries, in which order, with which lineage
     // keys — is read here, before anything is spawned.
     const visible = transcript(input.prompt)
+    // A picture the prompt cannot carry is named once, with the reason, while the
+    // transcript keeps its exact label: that label is part of the lineage hash, so it
+    // cannot hold a reason drawn from the payload (§3.4). The session remembers what it
+    // named, so a later turn that re-sends the same history says nothing again.
+    for (const drop of visible.userDropped.flat()) this.droppedImage(entry, drop.name, drop.reason)
     const sources = (trust: WorkspaceTrust | undefined) =>
       instructionSources(this.options.launcher.env, cwd, trust)
     await this.restore(entry)
@@ -2534,9 +2554,11 @@ export class Sessions {
     // A host compaction this process witnessed is the one request that may open with a
     // checkpoint and still continue the session it has (§3.4): the delivered lineage is
     // provably behind it, so what follows it — plus whatever it swallowed — is all Vibe has
-    // not been given. A checkpoint this plugin cannot place, or a request that carries
-    // nothing to deliver, is the lineage restart it always was: a fresh session seeded with
-    // the checkpoint's own text is the only context that cannot be wrong.
+    // not been given. A request that carries none of those still has one message to deliver:
+    // the checkpoint itself, which is what the host now shows in place of the history Vibe
+    // already holds. A checkpoint this plugin cannot place is the lineage restart it always
+    // was: a fresh session seeded with the checkpoint's own text is the only context that
+    // cannot be wrong, and the line says why the checkpoint could not be placed.
     const opening = visible.users[0]
     const checkpoint = opening !== undefined && isCheckpoint(opening)
     const witnessed =
@@ -2544,8 +2566,24 @@ export class Sessions {
         ? entry.checkpoint
         : undefined
     const follows = checkpoint ? visible.users.length - 1 : 0
-    const continues =
-      !unverified && !reverted && !fresh && witnessed !== undefined && witnessed.users.length + follows > 0
+    const continues = !unverified && !reverted && !fresh && witnessed !== undefined
+    // Why this checkpoint could not be placed, when it was not. Reported only if the turn
+    // then has to restart: a checkpoint this plugin already delivered is no longer the one
+    // `entry.checkpoint` names — it leaves with the turn that carried it — so every later
+    // turn of the same conversation opens with it and would otherwise report a problem that
+    // does not exist (§3.4).
+    const unplaced =
+      !continues && checkpoint
+        ? unverified
+          ? "unverified"
+          : reverted
+            ? "reverted"
+            : fresh
+              ? "foreign"
+              : entry.checkpoint === undefined
+                ? "not-witnessed"
+                : "lineage-moved"
+        : undefined
     if (checkpoint) {
       this.note("compaction.planned", {
         sessionID,
@@ -2582,6 +2620,11 @@ export class Sessions {
           catchUp === undefined &&
           ((fresh && !held) || !extendsDelivered(entry.seen, visible.keys))))
     const seedSession = !unverified && (entry.vibeSessionId === undefined || restart)
+    // The line the restart is owed: only a turn that reseeds loses the session, so only that
+    // turn reports a checkpoint it could not place.
+    if (unplaced !== undefined && restart) {
+      this.note("compaction.unplaced", { sessionID, delivered: entry.seen?.count ?? 0, reason: unplaced })
+    }
     // Only the turns the prompt actually carries may be recorded as delivered: a seed
     // renders what the request holds, a catch-up renders the segment it measured.
     const promptIds = new Set<string>()
@@ -2730,11 +2773,14 @@ export class Sessions {
       // over, absent for a seed, and `messages` the accepted count it started from,
       // absent when the row predates that count. The marker's `wakes` are the
       // notification ids the request carried, so a proven recovery commits them.
-      const marker = record.inflight as { readonly messages?: unknown; readonly wakes?: unknown }
+      const marker = record.inflight as { readonly messages?: unknown; readonly wakes?: unknown; readonly sent?: unknown }
       const wakes = [...(isStringArray(record.wakes) ? record.wakes : []), ...(isStringArray(marker.wakes) ? marker.wakes : [])]
       entry.vibeSessionId = record.vibeSessionId
       entry.unverified = {
-        inflight: record.inflight,
+        // What the request dispatched is the only thing that proves it arrived when the
+        // marker's own count cannot describe it — a checkpoint replaces the visible prefix
+        // it opens with, so the messages it carried are not a slice of the new request.
+        inflight: typeof marker.sent === "string" ? { ...record.inflight, sent: marker.sent } : record.inflight,
         ...(isSeen(record.seen) ? { prior: record.seen } : undefined),
         ...(isCount(marker.messages) ? { messages: marker.messages } : undefined),
         ...(wakes.length > 0 ? { wakes } : undefined),
@@ -2970,7 +3016,11 @@ export class Sessions {
     // A row with a delivered count was a follow-up: its payload is the messages the
     // marker added. A row without one describes a seed, whose text is the transcript.
     const payload = prior === undefined ? undefined : users.slice(prior.count, inflight.count)
-    const expected = payload === undefined ? seeded : followUp(payload)
+    // What the marker actually dispatched, when it recorded that. A checkpoint continues the
+    // session without adding anything the new request shows — it replaces the visible prefix
+    // it opens with — so the messages between the two counts are empty and only the text the
+    // prompt carried can prove the arrival.
+    const expected = payload === undefined ? seeded : (inflight.sent ?? followUp(payload))
     // What that payload added to the history, recomputed from the same prompt: a command
     // turn adds nothing (`start`, `commandPrompt`), every other one adds exactly one user
     // message.
@@ -3033,16 +3083,18 @@ export class Sessions {
    * lets the session continue (`confirm`). A settled turn overwrites it with the
    * delivered count in `persist`, and Vibe's first notification already did.
    */
-  private async mark(entry: Entry, delivering: Seen, wakes?: readonly string[]): Promise<void> {
+  private async mark(entry: Entry, delivering: Seen, wakes?: readonly string[], sent?: string): Promise<void> {
     if (entry.vibeSessionId === undefined) return
     const key = STORAGE_SESSION + entry.sessionID
     // The count this request started from: recovery needs it to tell this request
     // apart from an earlier one that carried the same text. The notification ids
     // the request carries travel inside the marker, so a proven recovery commits
-    // exactly them (§3.9).
-    const inflight: Seen & { wakes?: string[]; messages?: number } = { ...delivering }
+    // exactly them (§3.9). `sent` is the prompt itself, recorded only when the request
+    // adds a journal entry: it is what proves the arrival when the two counts cannot.
+    const inflight: Seen & { wakes?: string[]; messages?: number; sent?: string } = { ...delivering }
     if (wakes !== undefined && wakes.length > 0) inflight.wakes = [...wakes]
     if (entry.messages !== undefined) inflight.messages = entry.messages
+    if (sent !== undefined) inflight.sent = sent
     const row = this.rowOf(entry, entry.vibeSessionId, entry.seen, entry.messages)
     row.inflight = inflight
     try {
@@ -3259,6 +3311,11 @@ export class Sessions {
         ...plan.behind.map((message) => message.text),
         ...(plan.catchUp === undefined ? undelivered : plan.all.slice(plan.catchUp.users)),
       ]
+      // A witnessed checkpoint that swallowed nothing and has no ask after it still has
+      // one message to deliver: the checkpoint itself, which is what the host now shows in
+      // place of the history Vibe already holds (§3.4). Without it the request adds no user
+      // message and could only be refused.
+      if (plan.checkpoint && carried.length === 0) carried.push(plan.all[0]!)
       const text = promptText(plan, carried)
       // The images of exactly the messages this prompt delivers, and only when the
       // runtime advertised that it takes them (ARCHITECTURE §3.2). It is the same
@@ -3272,13 +3329,17 @@ export class Sessions {
       // reads no attachments. A seed keeps them — its text is never a command prompt.
       const command = plan.seedSession ? undefined : commandPrompt(carried)
       const from = plan.checkpoint ? 1 : plan.catchUp === undefined ? delivered : plan.catchUp.users
-      const images =
+      // Every image this prompt would carry, before the runtime's own per-prompt ceiling.
+      // What the ceiling leaves out is named instead of silently dropped, because the
+      // message it belonged to is delivered either way.
+      const eligible =
         !client.capabilities.image || command !== undefined
           ? []
-          : [...plan.behind.flatMap((message) => message.images), ...plan.images.slice(from).flat()].slice(
-              0,
-              MAX_IMAGES_PER_PROMPT,
-            )
+          : [...plan.behind.flatMap((message) => message.images), ...plan.images.slice(from).flat()]
+      const images = eligible.slice(0, MAX_IMAGES_PER_PROMPT)
+      for (const extra of eligible.slice(MAX_IMAGES_PER_PROMPT)) {
+        this.droppedImage(entry, extra.filename ?? extra.mimeType, `over the ${MAX_IMAGES_PER_PROMPT}-image limit for one prompt`)
+      }
       if (text.length === 0) {
         throw new Refused(
           "vibe-agent: this request adds no user message to the conversation, so nothing was sent to Vibe. If the " +
@@ -3319,6 +3380,7 @@ export class Sessions {
           ...delivering,
           ...(live.wakes === undefined || live.wakes.length === 0 ? undefined : { wakes: [...live.wakes] }),
           ...(entry.messages === undefined ? undefined : { messages: entry.messages }),
+          ...(adds === 0 ? undefined : { sent: text }),
         },
         ...(entry.seen === undefined ? undefined : { prior: entry.seen }),
         ...(entry.messages === undefined ? undefined : { messages: entry.messages }),
@@ -3327,7 +3389,7 @@ export class Sessions {
       // only this one carries the ids the row had already committed, which a request Vibe
       // never admitted has to give back (§3.1).
       live.prior = { seen: entry.seen, messages: entry.messages, covers: entry.covers, wakes: entry.wakes }
-      await this.mark(entry, delivering, live.wakes)
+      await this.mark(entry, delivering, live.wakes, adds === 0 ? undefined : text)
       try {
         // The mark is the last wait before the prompt, and a cancel can land inside
         // it: nothing is sent then, so the marker must not claim a request was
@@ -4004,6 +4066,7 @@ export class Sessions {
       entry.messages = 0
       entry.options = created.configOptions ?? []
       this.note("session.created", { sessionID: entry.sessionID })
+      this.logBridged(entry)
       return created
     }
     const sessionId = entry.vibeSessionId
@@ -4028,6 +4091,7 @@ export class Sessions {
       // learn it.
       if (entry.messages === undefined) entry.messages = entry.replayed?.length
       this.note("session.loaded", { sessionID: entry.sessionID })
+      this.logBridged(entry)
       return { ...loaded, sessionId }
     } catch (error) {
       if (live?.fenced.value === true) throw cancelled()
@@ -4628,6 +4692,35 @@ export class Sessions {
     const tools = this.advertised(sessionID)
     this.note("tools.advertised", { sessionID, tools: tools.map((tool) => tool.name) })
     transport.tools(tools)
+  }
+
+  /**
+   * One log line per Vibe session opened, naming the host tools the bridge advertises to
+   * it (§4.6). The set differs per session — a subagent may receive a narrower one than
+   * the root — so this is the reading a report needs; it is an `info` notice and never a
+   * toast (§3.11).
+   */
+  private logBridged(entry: Entry): void {
+    if (this.bridge === undefined) return
+    const names = this.advertised(entry.sessionID).map((tool) => tool.name)
+    this.options.notify?.(
+      "info",
+      `tools.bridged ${entry.sessionID} ${names.length === 0 ? "(none)" : names.join(", ")}`,
+    )
+  }
+
+  /**
+   * One warning per picture the prompt could not send, naming the file and the reason
+   * (§3.2, §3.11). The session remembers the name and reason, so a later turn that
+   * re-sends the same history says nothing again; the transcript label itself stays exactly
+   * as it is, because the lineage hash covers it (§3.4).
+   */
+  private droppedImage(entry: Entry, name: string, reason: string): void {
+    entry.warnedImages ??= new Set()
+    const key = `${name}\u0000${reason}`
+    if (entry.warnedImages.has(key)) return
+    entry.warnedImages.add(key)
+    this.options.notify?.("warning", `The image ${JSON.stringify(name)} was not sent to Vibe: ${reason}.`)
   }
 
   /**
@@ -5665,7 +5758,7 @@ function after(ms: number): Promise<void> {
 /** A `session/load` failure, named as what the user has to do about it (§3.1). */
 function loadFailure(sessionId: string, error: unknown): Refused {
   const text = sanitize(error, 400)
-  if (/busy|lease|in use|locked/i.test(text)) {
+  if (/busy|lease|in use|locked|already open/i.test(text)) {
     return new Refused(
       `vibe-agent: the Vibe session ${sessionId} is owned by another live process (${text}). Close the other ` +
         "Vibe client using this account and session, then retry; a session has one owner at a time.",
