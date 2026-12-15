@@ -1868,12 +1868,36 @@ describe("a native Vibe call in the opencode tool mode", () => {
     rawOutput: { code: "tool_denied", message: "Tool execution denied by approval policy", retryable: false },
   }
 
-  /** The part a denied call leaves: what the model asked for, and what it was told instead. */
-  const denied = (tool: string) =>
+  /**
+   * A native call Vibe refused before running it, as the c3 live run recorded it
+   * (`live-20261215220523`, session `7f5da803…`): the model asked Vibe's own `skill` for the
+   * bridge's skill, which the disabled skill catalogue does not hold. No approval was
+   * recorded, so the code is not `tool_denied` — the runtime refused it as
+   * `invalid_tool_call` (`_session_api_projection.py:129`, "a call the Runtime refused
+   * before running it").
+   */
+  const SKILL_REFUSED = {
+    status: "failed",
+    text: 'Skill "vibe-agent-host-tools" is not available. Did you mean: "vibe:create-plugin"…',
+    rawOutput: {
+      type: "failure",
+      content: [],
+      error: { code: "invalid_tool_call", message: 'Skill "vibe-agent-host-tools" is not available.', retryable: false },
+    },
+    meta: { tool_name: "skill", effect_kind: "skill" },
+  }
+
+  /** The part a refused call leaves: what the model asked for, and what it was told instead. */
+  const refused = (tool: string) =>
     `Vibe tried its own \`${tool}\`. In OpenCode mode Vibe's tools are off; the model was told to use OpenCode's tools.`
 
   /** The terminal update a case scripts: the fields a `tool_call_update` carries. */
-  type Terminal = { readonly status: string; readonly text?: string; readonly rawOutput?: unknown }
+  type Terminal = {
+    readonly status: string
+    readonly text?: string
+    readonly rawOutput?: unknown
+    readonly meta?: { readonly tool_name?: string; readonly effect_kind?: string }
+  }
 
   /** A native call Vibe ran itself: announced, settled as the case says, then the reply. */
   const ranTurn = (terminal: Terminal) => [
@@ -1882,17 +1906,23 @@ describe("a native Vibe call in the opencode tool mode", () => {
     { text: "must not be emitted" },
   ]
 
-  test.each([
-    ["the recorded update, with the code under `error`", DENIED_UPDATE],
-    ["an error object Vibe put at `rawOutput` itself", BARE_DENIED],
-  ])("a denial is a failed part and the turn carries on: %s", async (_what, terminal) => {
+  // A call Vibe refused before running it costs the part, not the turn — whether the refusal
+  // is its policy's (`tool_denied`) or its argument check's (`invalid_tool_call`): nothing ran
+  // either way, so the model's mistake cannot be a configuration error above this plugin.
+  const REFUSALS: ReadonlyArray<readonly [string, string, Record<string, string>, Terminal]> = [
+    ["the recorded denial, with the code under `error`", "read_file", { filePath: "probe.txt" }, DENIED_UPDATE],
+    ["an error object Vibe put at `rawOutput` itself", "read_file", { filePath: "probe.txt" }, BARE_DENIED],
+    ["a refusal before the call ran, from the c3 live run", "skill", { name: "vibe-agent-host-tools" }, SKILL_REFUSED],
+  ]
+
+  test.each(REFUSALS)("a native call Vibe refused costs the part, not the turn: %s", async (_what, tool, input, terminal) => {
     const h = harness(
       {
         turns: [
           [
-            { call: { id: "n1", tool: "read_file", input: { filePath: "probe.txt" } } },
+            { call: { id: "n1", tool, input } },
             { update: { id: "n1", ...terminal } },
-            { text: "the read was denied" },
+            { text: "the call was refused" },
           ],
         ],
       },
@@ -1904,13 +1934,13 @@ describe("a native Vibe call in the opencode tool mode", () => {
       {
         type: "tool-result",
         toolCallId: "n1",
-        toolName: "read_file",
-        result: denied("read_file"),
+        toolName: tool,
+        result: refused(tool),
         isError: true,
       },
     ])
     // The model answered, so the turn was never fenced and nothing reached the user.
-    endedClean(settled, h, "the read was denied")
+    endedClean(settled, h, "the call was refused")
     await h.dispose()
   })
 

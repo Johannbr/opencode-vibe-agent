@@ -4865,7 +4865,7 @@ export class Sessions {
     call.settled = true
     if (call.bridged) return
     const failure = status === "failed"
-    if (this.isStray(call.tool)) this.stray(live, call, failure && denied(update))
+    if (this.isStray(call.tool)) this.stray(live, call, failure && refused(update))
     else live.emit({ type: "tool-result", id, tool: call.tool, text: resultText(update, failure), isError: failure })
     // A park waiting on this call may now end the step: its result is in the same
     // stream as the call it answers, and nothing of this step is left unsettled.
@@ -4883,16 +4883,18 @@ export class Sessions {
 
   /**
    * A native Vibe call in `"opencode"` mode, where Vibe's own tools are off. At its first
-   * sighting it is indistinguishable from one on its way to a denial — `in_progress`, no
+   * sighting it is indistinguishable from one on its way to a refusal — `in_progress`, no
    * permission ask (spike Q8) — so it is judged here, where the outcome says which it was.
-   * A denial is the model's mistake and costs the call a failed part. A call that ran means
-   * a layer above this plugin re-enabled it, and the turn cannot continue: the part says
-   * what happened, the sentence reaches the session as its error and a surface as a toast.
+   * A refusal is the model's mistake and costs the call a failed part: either the policy's
+   * (`tool_denied`) or the runtime's own argument check (`invalid_tool_call`), both of which
+   * happen before the call runs. A call that ran means a layer above this plugin re-enabled
+   * it, and the turn cannot continue: the part says what happened, the sentence reaches the
+   * session as its error and a surface as a toast.
    */
-  private stray(live: Live, call: Call, wasDenied: boolean): void {
-    const text = wasDenied ? strayDenied(call.tool) : strayRan(call.tool)
+  private stray(live: Live, call: Call, wasRefused: boolean): void {
+    const text = wasRefused ? strayRefused(call.tool) : strayRan(call.tool)
     live.emit({ type: "tool-result", id: call.id, tool: call.tool, text, isError: true })
-    if (wasDenied) return
+    if (wasRefused) return
     // One error and one toast for the first such call: the sentence travels as the stream
     // error, whose line drops the marker only a log line would repeat (§3.11).
     if (live.violation === undefined) live.violation = this.refuse(text)
@@ -6503,31 +6505,37 @@ function resultText(update: Record<string, unknown>, failure: boolean): string {
 }
 
 /**
- * Whether Vibe's own policy denied the call: a `failed` update whose `rawOutput` carries the
- * `tool_denied` error, the display content beside it being the human half ("Tool execution
- * denied by approval policy"). The recorded update nests the code under `error`, and Vibe's
- * `_raw_output` can also hand the error object back as `rawOutput` itself, so both are read.
- * Decoded rather than probed, because the update is wire data from another process; excess
- * properties are stripped.
+ * Whether Vibe refused the call before running it: a `failed` update whose `rawOutput` carries
+ * `tool_denied` — the display content beside it being the human half ("Tool execution denied
+ * by approval policy") — or one of the codes Vibe itself calls a refused call,
+ * `invalid_tool_call` and `tool_arguments_contract_mismatch`
+ * (`vibe/app_server/_session_api_projection.py:129`, "a call the Runtime refused before
+ * running it"). A skill the mode's disabled catalogue does not hold fails the first way, and
+ * no approval is recorded, so a `tool_denied`-only reading took it for a call that ran. The
+ * recorded update nests the code under `error`, and Vibe's `_raw_output` can also hand the
+ * error object back as `rawOutput` itself, so both are read. Decoded rather than probed,
+ * because the update is wire data from another process; excess properties are stripped.
  */
-const POLICY_DENIAL = Schema.Struct({
+const REFUSED_CODES = Schema.Literals(["tool_denied", "invalid_tool_call", "tool_arguments_contract_mismatch"])
+
+const POLICY_REFUSAL = Schema.Struct({
   rawOutput: Schema.Union([
-    Schema.Struct({ error: Schema.Struct({ code: Schema.Literals(["tool_denied"]) }) }),
-    Schema.Struct({ code: Schema.Literals(["tool_denied"]) }),
+    Schema.Struct({ error: Schema.Struct({ code: REFUSED_CODES }) }),
+    Schema.Struct({ code: REFUSED_CODES }),
   ]),
 })
 
-function denied(update: Notification): boolean {
-  return Option.isSome(Schema.decodeUnknownOption(POLICY_DENIAL)(update))
+function refused(update: Notification): boolean {
+  return Option.isSome(Schema.decodeUnknownOption(POLICY_REFUSAL)(update))
 }
 
 /**
- * The part a native Vibe call denied by Vibe's own policy leaves in `"opencode"` mode: the
- * model asked for a tool this mode switched off, so the part says what it tried and that
- * the tools it was told to use are OpenCode's. The turn carries on, because a model's
- * wrong guess is not the session's failure.
+ * The part a native Vibe call refused before it ran leaves in `"opencode"` mode: the model
+ * asked for a tool this mode switched off, so the part says what it tried and that the tools
+ * it was told to use are OpenCode's. The turn carries on, because a model's wrong guess is
+ * not the session's failure.
  */
-function strayDenied(tool: string): string {
+function strayRefused(tool: string): string {
   return (
     `Vibe tried its own \`${tool}\`. In OpenCode mode Vibe's tools are off; ` +
     `the model was told to use OpenCode's tools.`
@@ -6536,10 +6544,11 @@ function strayDenied(tool: string): string {
 
 /**
  * Why a native Vibe tool could be there at all in `"opencode"` mode, and the fix that always
- * works: the denylist the mode sets is what refuses the names it lists, so one that got
- * through is either a name it does not know — one a newer Vibe added — or a layer above this
- * plugin putting a tool back. Vibe offers no pre-turn tool list to check (spike Q9), which is
- * why this travels with both sentences that report one (D4).
+ * works: the denylist the mode sets is what refuses the names it lists at the approval gate —
+ * a name it lists can still be attempted, and a call the runtime refuses before that gate is
+ * not one that ran — so a call that did run is either a name it does not know — one a newer
+ * Vibe added — or a layer above this plugin putting a tool back. Vibe offers no pre-turn tool
+ * list to check (spike Q9), which is why this travels with both sentences that report one (D4).
  */
 const STRAY_CAUSE_FIX =
   "The denylist still holds for " +
