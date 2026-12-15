@@ -13,14 +13,17 @@ All notable changes to this project are documented here. The format follows
   rules, question dock, background jobs and subagents apply to what the model does. Vibe's own tools stay registered and
   are denied per call; a native call that runs anyway stops the turn. **An install with no `toolMode` switches on
   upgrade**; `"toolMode": "vibe"` (the plugin option, or the key in `vibe-agent.json`) restores the 0.4.6 tool set.
-- **`"opencode"` mode isolates the session from your Vibe home.** Six environment levers on the `vibe-acp` child switch
-  off Vibe's own tools, skills, subagents, background processes and connectors, and its catalogue filter keeps only the
-  bridge. The MCP servers, connectors and skills you configured in Vibe's own home do not load in this mode, and the
-  session's tools are the ones OpenCode passed that request. `VIBE_ENABLE_MCP` is never set to `false`, because it would
-  remove the bridge the mode serves every tool through.
-- **`"vibe"` mode bridges `glob` and `list`.** Vibe has no equivalent for either, so with `hostTools` at its default both
-  are advertised. Nothing else about that mode's tool set changed; `hostTools` is still on there and an explicit list is
-  still an allowlist.
+- **`"opencode"` mode takes the tools from your Vibe home out of the session.** Six environment levers on the
+  `vibe-acp` child switch off Vibe's own tools, skills, subagents, background processes and connectors, and its
+  catalogue filter keeps only the bridge, so the session's tools are the ones OpenCode passed that request. The MCP
+  servers you configured in Vibe's own home are not switched off by any of those levers — they still start and connect,
+  because `VIBE_ENABLE_MCP` is never set to `false` (it would remove the bridge) — and only their tools are withheld; a
+  server that fails to connect still reports it. The connectors and skills you configured there do not load.
+- **`"vibe"` mode bridges `glob`, and `list` when the host offers it.** Vibe has no equivalent for either, so with
+  `hostTools` at its default a host's `glob` is advertised, as is a tool named `list`. OpenCode 2.5.1 has no such tool
+  — the c6 live run bridged `glob, question, skill, subagent, execute` — so the name is inert until a host provides it.
+  Nothing else about that mode's tool set changed; `hostTools` is still on there and an explicit list is still an
+  allowlist.
 - **An explicit `hostTools` list is the whole tool set under the new default.** With no `toolMode` set, a list written to
   add a tool to Vibe's own now narrows the session instead: a tool it does not name cannot be called at all, so a 0.4.x
   list silently removes `read`, `shell` and the rest. Activation says so in one warning and names `"toolMode": "vibe"`
@@ -43,6 +46,15 @@ All notable changes to this project are documented here. The format follows
 - **Every synthetic background result wakes the session, in both modes.** A shell command OpenCode moved to the
   background, a subagent, a code-mode job, a generated image or video all reach Vibe as the `<background-result …>`
   message they are, where 0.4.6 delivered only a subagent's.
+
+### Fixed
+
+- **A native Vibe call the runtime refused before running it no longer ends the turn.** The verdict read only
+  `tool_denied`, so a call that failed Vibe's own argument check — a disabled-mode `skill` whose name its catalogue does
+  not hold, which comes back as `invalid_tool_call` — was taken for a call that ran: the turn was fenced and the session
+  error blamed a configuration override that was not there. All three codes Vibe calls a refused call
+  (`tool_denied`, `invalid_tool_call`, `tool_arguments_contract_mismatch`) now leave one failed part and the turn
+  continues, as a model's wrong guess should.
 
 ## [0.4.6] — 2026-12-15
 

@@ -92,7 +92,7 @@ restart. The provider appears as **Vibe Agent** (`vibe-agent`).
 | `binary` | absolute path | The `vibe-acp` executable. Must be an absolute path to an existing file; anything else is treated as no runtime found. |
 | `args` | string array | Extra arguments for `vibe-acp`. Must be a list of strings; anything else is treated as no runtime found. |
 | `prestart` | boolean | On by default. Starts one `vibe-acp` at activation and completes its handshake, so a session's first message does not wait for the runtime to boot. See below, including what it costs. |
-| `toolMode` | `"opencode"` or `"vibe"` | Which set of tools every session of this instance runs with. `"opencode"` by default: Vibe's own tools, skills, MCP servers and connectors are off, and every tool is one of OpenCode's, reached through the bridge. `"vibe"` runs Vibe's own tools plus the host tools it has no equivalent for. Works from either place, and the file wins. There is no fallback: a mode that cannot serve a turn refuses it and names the other ([Tool modes](#tool-modes)). |
+| `toolMode` | `"opencode"` or `"vibe"` | Which set of tools every session of this instance runs with. `"opencode"` by default: Vibe's own tools, skills, connectors and the tools of its MCP servers are off, and every tool is one of OpenCode's, reached through the bridge. Its MCP servers still start and connect — only their tools are withheld. `"vibe"` runs Vibe's own tools plus the host tools it has no equivalent for. Works from either place, and the file wins. There is no fallback: a mode that cannot serve a turn refuses it and names the other ([Tool modes](#tool-modes)). |
 | `hostTools` | string array, or `null` | On by default, and by default it exposes whatever tools OpenCode passes the provider. In `"vibe"` mode that set drops the tools Vibe already has (`bash`, `shell`, `read`, `write`, `edit`, `patch`, `multiedit`, `apply_patch`, `grep`, `webfetch`, `websearch`, `task`); `"opencode"` mode drops nothing. An explicit array is an allowlist by name. `[]` or `null` turns off the bridge and only the bridge: no bridge process, no MCP server, no host-tool hooks — which in `"opencode"` mode leaves a session with no tools at all, so its turns are refused with a sentence naming the mode to use instead. The AGENTS.md de-dup, the 3.2.2 floor and the `thought_level` lookup apply either way. See below. |
 | `bridgeBinary` | absolute path | The JavaScript runtime that runs the private host-tool bridge. Must be an absolute path to an existing file — anything else fails activation. Defaults to `node` on `PATH`; with no runtime at all the bridge is disabled with a `hostTools.disabled` log line. Everything else keeps working in `"vibe"` mode; in `"opencode"` mode the bridge is the only route a tool has, so the session's turns refuse and name this option. |
 | `containment` | `"job"`, or `"taskkill"` | Read from [`vibe-agent.json`](#the-configuration-file) only. `"job"` by default. On Windows the child is assigned to a Job Object before the first ACP byte, and a child that cannot be contained is never started. `"taskkill"` opts into a job-less spawn on Windows, for a host without `bun:ffi`: teardown then runs `taskkill /PID <pid> /T /F` and the child's own exit is the only confirmation. That gives up kill-on-close, so a host that crashes leaves the child and its descendants running. POSIX ignores the option. Any value other than `"job"` or `"taskkill"` fails activation. |
@@ -217,8 +217,8 @@ placeholder model, and the `thought_level` reasoning-level lookup.
 
 | `toolMode` | What the model's tools are |
 | --- | --- |
-| `opencode` (default) | Every tool is one of OpenCode's, reached through `mcp_opencode_host.*`. Vibe's own tools, skills, MCP servers and connectors are not available. |
-| `vibe` | Vibe's own tools do the work, plus the host tools it has no equivalent for: `glob`, `list`, `todowrite`, `question`, `skill`, `subagent` and whatever else the host passes. This is the arrangement 0.4.6 had, with `glob` and `list` bridged and every background result delivered as a wake. |
+| `opencode` (default) | Every tool is one of OpenCode's, reached through `mcp_opencode_host.*`. Vibe's own tools, skills, connectors and the tools of its MCP servers are not available; those servers themselves still start. |
+| `vibe` | Vibe's own tools do the work, plus the host tools it has no equivalent for: `glob`, `todowrite`, `question`, `skill`, `subagent` and whatever else the host passes — `list` too when the host offers a tool by that name, which OpenCode 2.5.1 does not. This is the arrangement 0.4.6 had, with `glob` bridged and every background result delivered as a wake. |
 
 Set it as the plugin option `toolMode`, or as `toolMode` in `vibe-agent.json`; the file wins, as it does for every key
 both places accept. The mode is read once at activation, and one `vibe-acp` child serves it — a session, the spare and
@@ -250,12 +250,13 @@ Six Vibe environment variables, merged over your own environment, and nothing el
 `VIBE_ENABLE_MCP` is never set to `false`: that marks every resolved MCP server disabled, the bridge included, and in
 this mode the bridge is the only route a tool has into the turn.
 
-The result is full isolation for these sessions: the MCP servers in your `~/.vibe/config.toml` contribute no tools,
-your Vibe connectors and `~/.vibe/skills` are switched off, and what the turn can do is what OpenCode passed that
-request. The session's opening note names each one by its exact `mcp_opencode_host.<tool>` name — a deferred tool the
-model cannot name is a tool it cannot call. Every OpenCode tool is bridged, including the ones `vibe` mode withholds
-because Vibe has an equivalent, so `read`, `write`, `edit`, `grep`, `glob`, `list`, `shell`, `webfetch`, `websearch`,
-`todowrite`, `question`, `skill`, `subagent` and `execute` are all OpenCode's own code, renderers and permission rules.
+What that leaves is a session whose tools are the ones OpenCode passed, and nothing else. The MCP servers in your
+`~/.vibe/config.toml` still start and connect, but their tools are filtered out; your Vibe connectors and
+`~/.vibe/skills` are switched off. The session's opening
+note names each one by its exact `mcp_opencode_host.<tool>` name — a deferred tool the model cannot name is a tool it
+cannot call. Every OpenCode tool is bridged, including the ones `vibe` mode withholds because Vibe has an equivalent, so
+`read`, `write`, `edit`, `grep`, `glob`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent`
+and `execute` are all OpenCode's own code, renderers and permission rules — plus `list` on a host that offers it.
 
 #### Long calls, asks and wakes
 
@@ -292,13 +293,18 @@ that wakes the session after the turn it was started in.
 #### What an agent profile or an enforced config can still do
 
 An agent profile's `enabled_tools` replaces the allowlist, so it can offer Vibe's tools again. The denylist still
-refuses the names it lists, and the model sees a failed part reading:
+refuses the names it lists at the approval gate, and the model sees a failed part reading:
 
 > Vibe tried its own `read_file`. In OpenCode mode Vibe's tools are off; the model was told to use OpenCode's tools.
 
-The turn continues, because a wrong guess by the model is not the session's failure. A name the denylist does not know
-— one a newer Vibe adds — or one an enforced organisation/admin config puts back above the environment runs, and then
-the turn cannot continue: its part says what happened, and the session ends with an error and a toast reading:
+The turn continues, because a wrong guess by the model is not the session's failure. The same part answers a call Vibe
+refused before it ran for another reason: `invalid_tool_call`, which is what a skill its disabled skill catalogue does
+not hold fails with, and `tool_arguments_contract_mismatch`. Those are the three codes Vibe calls a refused call
+(`_session_api_projection.py:129`), so a refusal that never reached the denylist's gate costs the call, not the turn.
+
+A name the denylist does not know — one a newer Vibe adds — or one an enforced organisation/admin config puts back
+above the environment runs, and then the turn cannot continue: its part says what happened, and the session ends with
+an error and a toast reading:
 
 > vibe-agent: Vibe ran its own `bash` although toolMode is "opencode". …
 
@@ -573,9 +579,9 @@ the prompt ever reaches this provider. Vibe reads that notice as text, which is 
 
 In `"vibe"` mode two other image paths never pass through OpenCode, and work either way: Vibe's own `read_file` on an
 image inside the workspace, and image results from MCP servers you configure in Vibe's own `config.toml` (a Blender
-render, for example) are delivered inside Vibe's tool loop. `"opencode"` mode has neither: Vibe's own tools and the
-MCP servers in its home are off there, so an image reaches the model as a prompt attachment or through one of
-OpenCode's tools.
+render, for example) are delivered inside Vibe's tool loop. `"opencode"` mode has neither: Vibe's own tools are off
+there and the MCP servers in its home contribute no tools (they still start), so an image reaches the model as a prompt
+attachment or through one of OpenCode's tools.
 
 ## Approval modes
 
@@ -692,9 +698,10 @@ Whatever you configure there applies to every Vibe-backed OpenCode agent in that
 client filesystem or terminal capability, so Vibe runs its own tools and servers, plus the host tools the bridge
 exposes. A bridged call is executed by OpenCode's own tool, under OpenCode's own policy.
 
-In `"opencode"` mode neither applies: the session's skills and MCP servers are the ones OpenCode has, a skill loads
-through the bridged `skill` tool and OpenCode's own registry, and an MCP server's tools reach the model only if OpenCode
-passes them on that request. Configure them in OpenCode, as for any other provider.
+In `"opencode"` mode neither contributes tools: the session's skills and MCP servers are the ones OpenCode has, a skill
+loads through the bridged `skill` tool and OpenCode's own registry, and an MCP server's tools reach the model only if
+OpenCode passes them on that request. A `~/.vibe/config.toml` server still starts there, and only its tools are withheld
+([Known limitations in 0.5.0](#known-limitations-in-050)). Configure them in OpenCode, as for any other provider.
 
 **In `"vibe"` mode, skills can be advertised twice, and loaded twice.** OpenCode appends its `<available_skills>`
 catalogue to the system prompt, and this adapter forwards that prompt verbatim; Vibe in turn advertises the skills it
@@ -1085,6 +1092,11 @@ session the host's history stands for.
 - **Local, non-managed deployments only.** The organisation-managed Team plan is refused.
 - **The context window is read from Vibe's catalogue, not from ACP.** A model missing from that file keeps OpenCode's
   200 000 default.
+- **In `"opencode"` mode Vibe still starts your own MCP servers.** The `config.toml` servers, their processes and their
+  connections are Vibe's, not this plugin's, and the six environment levers do not switch them off: `VIBE_ENABLE_MCP` is
+  deliberately never set, because it would remove the bridge too. What the allowlist does is keep their tools from the
+  model, so a server that fails to connect still says so in Vibe's output. If a server you configured there is noisy or
+  slow to start, the fix is in your Vibe config, not in this mode.
 
 ### Planned
 

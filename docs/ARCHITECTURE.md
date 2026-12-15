@@ -911,7 +911,9 @@ request in `LanguageModelV3CallOptions.tools`, in the host's order. In `"vibe"` 
 `NATIVE_TOOL_NAMES` list — `bash`, `shell`, `read`, `write`, `edit`, `patch`, `multiedit`, `apply_patch`, `grep`,
 `webfetch`, `websearch`, `task` — because there a bridged duplicate would give the model two ways to do one thing;
 `"opencode"` mode drops nothing, because its child environment switches Vibe's own tools off and the host's version is
-then the only one. `glob` and `list` are in neither set: Vibe has no equivalent, so both are bridged in either mode.
+then the only one. `glob` is in neither set: Vibe has no equivalent, so it is bridged in either mode, and the same
+holds for `list` when a host offers a tool by that name — OpenCode 2.5.1 does not, so the c6 live run advertised
+`glob, question, skill, subagent, execute` with no `list` in it.
 `subagent` is an ordinary member of that
 list: OpenCode executes it, and its background child's result arrives as a wake (§3.9). An explicit array is an
 allowlist by name, and `[]` or `null` is the off switch: no bridge process, no MCP server declared in a session, no
@@ -975,9 +977,11 @@ there.
 `"opencode"` mode sets six levers on the child and nothing else: `VIBE_ENABLED_TOOLS=["opencode_host_*"]`,
 `VIBE_DISABLED_TOOLS` with the eighteen catalogue names of Vibe's own tools, `VIBE_ENABLE_SUBAGENTS=false`,
 `VIBE_ENABLE_BACKGROUND_PROCESSES=false`, `VIBE_ENABLE_CONNECTORS=false` and `VIBE_DISABLED_SKILLS=["*"]`
-(`OPENCODE_TOOL_ENV`, `docs/spikes/0.5.0-native-mode.md` Q1/Q2). The allowlist is what excludes the user's own MCP
-servers, and both lists are needed: an agent profile replaces `enabled_tools` wholesale while `disabled_tools` is
-concatenated, so the denylist is the one that still holds under a profile. `VIBE_ENABLE_MCP` is deliberately never set
+(`OPENCODE_TOOL_ENV`, `docs/spikes/0.5.0-native-mode.md` Q1/Q2). The allowlist is what excludes the tools of the
+user's own MCP servers, and both lists are needed: an agent profile replaces `enabled_tools` wholesale while
+`disabled_tools` is concatenated, so the denylist is the one that still holds under a profile. Those servers still
+start and connect, and a failure they report stays in Vibe's output: the c1 live run printed "MCP server 'shadcn'
+failed to connect" inside `"opencode"` mode. `VIBE_ENABLE_MCP` is deliberately never set
 to `false`: it marks every resolved MCP server disabled, this bridge included, and in this mode the bridge is the only
 route a tool has into the turn. What the mode cannot do is remove Vibe's tools from the session — they stay registered
 and are denied per call (Q1, Q8) — so every tool a turn runs is a bridged one, and a native call is a violation this
@@ -1105,12 +1109,17 @@ what the session also loses with it (`park.lost`).
 
 **A native Vibe call in `"opencode"` mode is judged at its terminal update, and one that ran ends the turn.** Vibe
 announces such a call with `_meta.tool_name` and no `request_permission` (Q8), at `status: "in_progress"`, so a first
-sighting cannot tell a call on its way to a denial from one that will run; the verdict is taken where the outcome is. A
-`failed` update carrying `tool_denied` is a model mistake, answered by one failed part saying Vibe tried its own tool and
-that the model was told to use OpenCode's, and the turn continues. A call that completed means a layer above the
-environment let it through — an agent profile's `enabled_tools`, or an enforced organisation/admin config — so the turn
-cannot continue: the part says what ran, `strayRan` reaches the session as its error and a surface as a toast, and the
-turn is fenced. An ask that arrives before that terminal update is answered rejected inside the plugin, without a
+sighting cannot tell a call on its way to a refusal from one that will run; the verdict is taken where the outcome is. A
+`failed` update carrying one of the three codes Vibe calls a refused call — `tool_denied`, and the runtime's own
+`invalid_tool_call` and `tool_arguments_contract_mismatch` (`_session_api_projection.py:129`, "a call the Runtime
+refused before running it") — is a model mistake, answered by one failed part (`strayRefused`) saying Vibe tried its own
+tool and that the model was told to use OpenCode's, and the turn continues. Both refusals matter: a denylisted name can
+still be attempted, and the skill the c3 live run asked for failed the runtime's argument check before the approval gate
+that would have denied it, so reading only `tool_denied` took a call that never ran for one that had. A call that
+completed means a layer above the environment let it through — an agent profile's `enabled_tools`, or an enforced
+organisation/admin config — so the turn cannot continue: the part says what ran, `strayRan` reaches the session as its
+error and a surface as a toast, and the turn is fenced. An ask that arrives before that terminal update is answered
+rejected inside the plugin, without a
 `ctx.permission.assert` and without reaching the user, and the turn stops the same way with `strayAsked`. The runtime tools are exempt by name: `OPENCODE_META_TOOLS` holds `search_tool_functions` and
 `run_typescript`, because a bridged tool is deferred behind them (Q3) and they have no OpenCode equivalent, while
 `self.sleep` and `self.wait` exist only inside such a program and are never announced as calls of their own. They render
@@ -1240,7 +1249,8 @@ written. Nothing here runs a tool, reads a file or opens a terminal.
 §4.3 and §4.5, and session-grouped approval feedback (no OpenCode `source`), are `"vibe"` mode's; Vibe writes model and thinking defaults,
 migrations and session logs to its own home, so starting or changing an adapter session can change the user's Vibe CLI
 defaults; the user's Vibe skills and MCP servers shape every Vibe-backed agent in `"vibe"` mode, and contribute no tools
-in `"opencode"` mode, while Vibe's own configuration and hooks in that home are read either way; a lineage change first tries
+in `"opencode"` mode (those servers still start there), while Vibe's own
+configuration and hooks in that home are read either way; a lineage change first tries
 native fork/rewind at a Vibe prompt edge and otherwise catches up or restarts the Vibe session (§3.4), and an edit of
 an assistant answer in place is not replayed at all — the user sequence is unchanged, so nothing tells the plugin that
 Vibe's copy of that answer is stale; a delta is never truncated, so history too long for the runtime is refused on

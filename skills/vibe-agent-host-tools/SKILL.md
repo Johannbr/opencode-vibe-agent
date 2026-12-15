@@ -17,7 +17,7 @@ What `opencode` mode means in practice: the bridged `read`, `write`, `edit`, `sh
 
 ## Find a bridged tool
 
-In `opencode` mode the session's opening note names every bridged tool it has; call one by its exact name. The names are `mcp_opencode_host.<tool>` for OpenCode's `read`, `write`, `edit`, `patch`, `glob`, `grep`, `list`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent` and `execute` — as many as the request carried, and no more. A tool that is absent is absent for this session, so read the note rather than assume.
+In `opencode` mode the session's opening note names every bridged tool it has; call one by its exact name. The names are `mcp_opencode_host.<tool>` for OpenCode's `read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent` and `execute` — and `mcp_opencode_host.list` on a host that offers a tool by that name, which OpenCode 2.5.1 does not. As many as the request carried, and no more. A tool that is absent is absent for this session, so read the note rather than assume.
 
 In `vibe` mode bridged tools load on demand. When `mcp_opencode_host.subagent` is not in your tool list, look the name up with `search_tool_functions` itself — never inside `run_typescript`, whose `tools.*` holds different functions. One `details` call loads several schemas:
 
@@ -35,7 +35,7 @@ Which tools are bridged follows the request. The plugin passes through what Open
 | Load a skill | `mcp_opencode_host.skill`, if present | Vibe's `skill`, which reads Vibe's folders rather than the user's OpenCode skills |
 | Delegate work | `mcp_opencode_host.subagent` | Vibe's `agents.spawn`, which the user never sees |
 | Run JavaScript over the tool catalog | `mcp_opencode_host.execute`, if present | — |
-| Read, write, edit, grep, glob, list a project | `mcp_opencode_host.read`/`.write`/`.edit`/`.grep`/`.glob`/`.list` in `opencode` mode | Vibe's `read_file`, `write_file`, `edit`, `grep`, which are denied there |
+| Read, write, edit, grep, glob a project (plus `list` on a host that offers it) | `mcp_opencode_host.read`/`.write`/`.edit`/`.grep`/`.glob`/`.list` in `opencode` mode | Vibe's `read_file`, `write_file`, `edit`, `grep`, which are denied there |
 | Run a command | `mcp_opencode_host.shell` in `opencode` mode | Vibe's `bash` or `process.start`, which are denied there |
 | Collect a delegated child's result | nothing: end your turn | Vibe's `wait`, `task`, or polling |
 
