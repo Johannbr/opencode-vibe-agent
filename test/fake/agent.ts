@@ -298,6 +298,10 @@ interface Step {
     readonly id: string
     readonly status?: string
     readonly text?: string
+    readonly kind?: string
+    /** The update's `_meta`: Vibe repeats the tool name on every update of a native call. */
+    readonly meta?: { readonly tool_name?: string; readonly effect_kind?: string }
+    readonly locations?: ReadonlyArray<{ readonly path: string; readonly _meta?: { readonly type: string } }>
     /** The `rawOutput.error` shorthand: the string Vibe puts under `error`. */
     readonly error?: string
     /** The whole `rawOutput`, when the update needs more than that shorthand. */
@@ -1027,6 +1031,9 @@ async function runSteps(steps: ReadonlyArray<Step>, sessionId: string, promptId:
           sessionUpdate: "tool_call_update",
           toolCallId: change.id,
           status: change.status ?? "in_progress",
+          ...(change.kind === undefined ? undefined : { kind: change.kind }),
+          ...(change.meta === undefined ? undefined : { _meta: change.meta }),
+          ...(change.locations === undefined ? undefined : { locations: change.locations }),
           ...(change.withInput
             ? { rawInput: change.withInput.input, _meta: { tool_name: change.withInput.tool } }
             : {}),

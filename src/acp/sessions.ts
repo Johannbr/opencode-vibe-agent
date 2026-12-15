@@ -4746,7 +4746,9 @@ export class Sessions {
     let call = live.calls.get(id)
     if (!call) {
       // Vibe announces a call with its input before it asks; an update without an
-      // input is not enough to publish a call whose arguments OpenCode must judge.
+      // input is not enough to publish a call whose arguments OpenCode must judge. A
+      // compaction's own tool calls carry no `_meta.tool_name` either, which is why they
+      // never reach `isStray` — their summary is read by `captureCompaction` instead.
       if (tool === undefined || rawInput === undefined) return
       call = { id, tool, rawInput, consumed: false, settled: false, bridged: this.isBridged(tool) }
       live.calls.set(id, call)
@@ -4947,6 +4949,14 @@ export class Sessions {
         text: "The call ended without a result before the turn finished.",
         isError: true,
       })
+    }
+    // A turn that owes an error ends the way a failed one does: the reply's own stop would
+    // read as the answer, with the failure arriving behind it (`stopped`'s mapping is the
+    // same one, so `other` is what a failed turn reports).
+    if (live.violation !== undefined) {
+      live.emit({ type: "usage", usage })
+      live.emit({ type: "finish", reason: finishReason("failed"), raw: "failed" })
+      return
     }
     live.emit({ type: "usage", usage })
     live.emit({ type: "finish", reason: finishReason(response.stopReason), raw: response.stopReason })
@@ -5977,13 +5987,18 @@ function resultText(update: Record<string, unknown>, failure: boolean): string {
 }
 
 /**
- * Whether Vibe's own policy denied the call: a `failed` update whose `rawOutput.error.code`
- * is `tool_denied`, the display content beside it being the human half ("Tool execution
- * denied by approval policy"). Decoded rather than probed, because the update is wire data
- * from another process; excess properties are stripped.
+ * Whether Vibe's own policy denied the call: a `failed` update whose `rawOutput` carries the
+ * `tool_denied` error, the display content beside it being the human half ("Tool execution
+ * denied by approval policy"). The recorded update nests the code under `error`, and Vibe's
+ * `_raw_output` can also hand the error object back as `rawOutput` itself, so both are read.
+ * Decoded rather than probed, because the update is wire data from another process; excess
+ * properties are stripped.
  */
 const POLICY_DENIAL = Schema.Struct({
-  rawOutput: Schema.Struct({ error: Schema.Struct({ code: Schema.Literals(["tool_denied"]) }) }),
+  rawOutput: Schema.Union([
+    Schema.Struct({ error: Schema.Struct({ code: Schema.Literals(["tool_denied"]) }) }),
+    Schema.Struct({ code: Schema.Literals(["tool_denied"]) }),
+  ]),
 })
 
 function denied(update: Notification): boolean {
@@ -6005,16 +6020,17 @@ function strayDenied(tool: string): string {
 
 /**
  * The one sentence a native Vibe call that ran earns in `"opencode"` mode, on the session
- * error and on the toast. Nothing the plugin sets removes every way back on — an agent
- * profile's `enabled_tools`, or an organisation's enforced config, can put a tool back —
- * and Vibe offers no pre-turn tool list to check (spike Q9), so the sentence names both
- * causes and the fix that always works.
+ * error and on the toast. The denylist the mode sets is what refuses the names it lists, so
+ * a call that ran is either a name it does not know — one a newer Vibe added — or a layer
+ * above this plugin putting a tool back; Vibe offers no pre-turn tool list to check
+ * (spike Q9), so the sentence names both and the fix that always works.
  */
 function strayRan(tool: string): string {
   return (
-    `vibe-agent: Vibe ran its own \`${tool}\` although toolMode is "opencode". An agent profile's enabled_tools ` +
-    `or an enforced organisation/admin Vibe config re-enabled it. Remove that override, or set "toolMode": "vibe" ` +
-    `in vibe-agent.json to use Vibe's own tools.`
+    `vibe-agent: Vibe ran its own \`${tool}\` although toolMode is "opencode". The denylist still holds for ` +
+    `every name it lists, so this is a tool name it does not know (a newer Vibe's own) or one a layer above it ` +
+    `put back: an agent profile's enabled_tools, or an enforced organisation/admin config. Remove that override, ` +
+    `or set "toolMode": "vibe" in vibe-agent.json to use Vibe's own tools.`
   )
 }
 

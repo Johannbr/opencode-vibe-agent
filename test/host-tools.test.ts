@@ -1744,14 +1744,33 @@ ${SYSTEM}`)])
 // A native Vibe call in `"opencode"` mode is either the model's mistake or a configuration
 // error, and the ACP stream tells them apart only at the call's terminal update (`q8b`,
 // `q8c`): the announcement is `in_progress` either way, and a denial arrives as a `failed`
-// update whose `rawOutput.error.code` is `tool_denied`.
+// update that carries Vibe's own error object.
 describe("a native Vibe call in the opencode tool mode", () => {
-  /** The terminal update Vibe sends when its own policy refuses a tool (`q8b` 17:59:42.768). */
-  const DENIED = {
-    type: "failure",
-    content: [],
-    _meta: { approval: { approvalSource: "never", approvalType: "never", decision: "skip" } },
-    error: { code: "tool_denied", message: "Tool execution denied by approval policy", retryable: false },
+  /**
+   * The denial as Vibe recorded it, the `tool_call_update` params from
+   * `q8b/live-20261215175844/home/.vibe/logs/acp/messages.jsonl` line 33
+   * (`2026-12-15T17:59:42.768682+00:00`): `_meta` sits on the update itself, and the code is
+   * at `rawOutput.error.code`. The one elision is the location's absolute path.
+   */
+  const DENIED_UPDATE = {
+    status: "failed",
+    kind: "read",
+    text: "Tool execution denied by approval policy",
+    locations: [{ path: "probe.txt", _meta: { type: "file" } }],
+    rawOutput: {
+      type: "failure",
+      content: [],
+      _meta: { approval: { approvalSource: "never", approvalType: "never", decision: "skip" } },
+      error: { code: "tool_denied", message: "Tool execution denied by approval policy", retryable: false },
+    },
+    meta: { tool_name: "read_file", effect_kind: "file_read" },
+  }
+
+  /** The other shape `_raw_output` can hand back: the error object itself, at `rawOutput`. */
+  const BARE_DENIED = {
+    status: "failed",
+    text: "Tool execution denied by approval policy",
+    rawOutput: { code: "tool_denied", message: "Tool execution denied by approval policy", retryable: false },
   }
 
   /** The part a denied call leaves: what the model asked for, and what it was told instead. */
@@ -1760,37 +1779,46 @@ describe("a native Vibe call in the opencode tool mode", () => {
 
   /** The one sentence a call that ran earns, on the session error and on the toast. */
   const ran = (tool: string) =>
-    `vibe-agent: Vibe ran its own \`${tool}\` although toolMode is "opencode". An agent profile's enabled_tools ` +
-    `or an enforced organisation/admin Vibe config re-enabled it. Remove that override, or set "toolMode": "vibe" ` +
-    `in vibe-agent.json to use Vibe's own tools.`
+    `vibe-agent: Vibe ran its own \`${tool}\` although toolMode is "opencode". The denylist still holds for ` +
+    `every name it lists, so this is a tool name it does not know (a newer Vibe's own) or one a layer above it ` +
+    `put back: an agent profile's enabled_tools, or an enforced organisation/admin config. Remove that override, ` +
+    `or set "toolMode": "vibe" in vibe-agent.json to use Vibe's own tools.`
 
   /** The fences this turn made. A turn with none ran to its own end. */
   const fences = (h: Harness) => h.events.filter((entry) => entry.event === "turn.fenced")
 
-  /** A native call Vibe ran itself: announced, settled, then the model's own reply. */
-  const RAN_TURN = (tail: string) => [
-    { call: { id: "n1", tool: "write_file", input: { filePath: "probe.txt", content: "x" } } },
-    { update: { id: "n1", status: "completed", text: "wrote probe.txt" } },
-    { text: tail },
-  ]
-
   /** What reached a surface: the info a bridge leaves in the trace is not one (§3.11). */
   const toasts = (h: Harness) => h.notified.filter((entry) => entry.level !== "info")
 
-  test("the call the model got wrong is a failed part and the turn carries on", async () => {
+  /** A turn nothing judged: its own reply, a clean stop, and no surface or fence. */
+  function endedClean(settled: Settled, h: Harness, said: string): void {
+    expect(settled.error).toBeUndefined()
+    expect(text(settled.parts)).toBe(said)
+    expect(finish(settled.parts)?.finishReason).toEqual({ unified: "stop", raw: "end_turn" })
+    expect(toasts(h)).toEqual([])
+    expect(fences(h)).toEqual([])
+  }
+
+  /** The terminal update a case scripts: the fields a `tool_call_update` carries. */
+  type Terminal = { readonly status: string; readonly text?: string; readonly rawOutput?: unknown }
+
+  /** A native call Vibe ran itself: announced, settled as the case says, then the reply. */
+  const ranTurn = (terminal: Terminal) => [
+    { call: { id: "n1", tool: "write_file", input: { filePath: "probe.txt", content: "x" } } },
+    { update: { id: "n1", ...terminal } },
+    { text: "must not be emitted" },
+  ]
+
+  test.each([
+    ["the recorded update, with the code under `error`", DENIED_UPDATE],
+    ["an error object Vibe put at `rawOutput` itself", BARE_DENIED],
+  ])("a denial is a failed part and the turn carries on: %s", async (_what, terminal) => {
     const h = harness(
       {
         turns: [
           [
             { call: { id: "n1", tool: "read_file", input: { filePath: "probe.txt" } } },
-            {
-              update: {
-                id: "n1",
-                status: "failed",
-                text: "Tool execution denied by approval policy",
-                rawOutput: DENIED,
-              },
-            },
+            { update: { id: "n1", ...terminal } },
             { text: "the read was denied" },
           ],
         ],
@@ -1799,7 +1827,6 @@ describe("a native Vibe call in the opencode tool mode", () => {
     )
     await h.ready()
     const settled = await h.settle({ prompt: userPrompt("read probe.txt") })
-    expect(settled.error).toBeUndefined()
     expect(toolResults(settled.parts)).toEqual([
       {
         type: "tool-result",
@@ -1810,15 +1837,19 @@ describe("a native Vibe call in the opencode tool mode", () => {
       },
     ])
     // The model answered, so the turn was never fenced and nothing reached the user.
-    expect(text(settled.parts)).toBe("the read was denied")
-    expect(finish(settled.parts)?.finishReason).toEqual({ unified: "stop", raw: "end_turn" })
-    expect(toasts(h)).toEqual([])
-    expect(fences(h)).toEqual([])
+    endedClean(settled, h, "the read was denied")
     await h.dispose()
   })
 
-  test("a call that ran stops the turn with one sentence on the error and the toast", async () => {
-    const h = harness({ turns: [RAN_TURN("must not be emitted")] }, { hostTools: [], toolMode: "opencode" })
+  test.each([
+    ["a completed update", { status: "completed", text: "wrote probe.txt" }],
+    ["a failure that carries nothing but text", { status: "failed", text: "the write broke" }],
+    [
+      "a failure that is not the policy's",
+      { status: "failed", text: "the write broke", rawOutput: { error: { code: "system_error" } } },
+    ],
+  ])("a native call that ran stops the turn: %s", async (_what, terminal) => {
+    const h = harness({ turns: [ranTurn(terminal)] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     const settled = await h.settle({ prompt: userPrompt("write it") })
     const message = ran("write_file")
@@ -1840,7 +1871,30 @@ describe("a native Vibe call in the opencode tool mode", () => {
     await h.dispose()
   })
 
-  test("a call still open when the turn answers is the same configuration error", async () => {
+  test("a bridged name is never judged native, whatever its update says", async () => {
+    // The park path owns a bridged call: its announcement is not streamed and its result
+    // travels through the continuation, so `track` must leave it to `isBridged`.
+    const bridged = BRIDGED.replace(".subagent", ".read")
+    const h = harness(
+      {
+        turns: [
+          [
+            { call: { id: "c1", tool: bridged, input: { path: "probe.txt" } } },
+            { update: { id: "c1", status: "completed", text: "contents" } },
+            { text: "read it" },
+          ],
+        ],
+      },
+      { hostTools: [], toolMode: "opencode" },
+    )
+    await h.ready()
+    const settled = await h.settle({ prompt: userPrompt("read it") })
+    expect(settled.parts.filter((part) => part.type === "tool-call" || part.type === "tool-result")).toEqual([])
+    endedClean(settled, h, "read it")
+    await h.dispose()
+  })
+
+  test("a stray still open when the turn answers fails before any clean finish", async () => {
     const h = harness(
       { turns: [[{ call: { id: "n1", tool: "bash", input: { command: "ls" } } }, { text: "done" }]] },
       { hostTools: [], toolMode: "opencode" },
@@ -1854,6 +1908,12 @@ describe("a native Vibe call in the opencode tool mode", () => {
     expect(toolResults(settled.parts)).toEqual([
       { type: "tool-result", toolCallId: "n1", toolName: "bash", result: message, isError: true },
     ])
+    expect(text(settled.parts)).toBe("done")
+    // The part lands before the finish, and that finish is a failure's: a clean stop would
+    // read as the answer, with the error arriving behind it.
+    const kinds = settled.parts.map((part) => part.type)
+    expect(kinds.indexOf("tool-result")).toBeLessThan(kinds.indexOf("finish"))
+    expect(parts(settled.parts, "finish").map((part) => part.finishReason)).toEqual([{ unified: "other", raw: "failed" }])
     // The turn had already answered, so there was nothing left to stop.
     expect(fences(h)).toEqual([])
     await h.dispose()
@@ -1875,7 +1935,6 @@ describe("a native Vibe call in the opencode tool mode", () => {
     )
     await h.ready()
     const settled = await h.settle({ prompt: userPrompt("find a tool") })
-    expect(settled.error).toBeUndefined()
     expect(toolCalls(settled.parts)).toEqual([
       {
         type: "tool-call",
@@ -1888,24 +1947,30 @@ describe("a native Vibe call in the opencode tool mode", () => {
     expect(toolResults(settled.parts)).toEqual([
       { type: "tool-result", toolCallId: "m1", toolName: tool, result: "Searched for tools", isError: false },
     ])
-    expect(text(settled.parts)).toBe("found it")
-    expect(toasts(h)).toEqual([])
-    expect(fences(h)).toEqual([])
+    endedClean(settled, h, "found it")
     await h.dispose()
   })
 
   test('the same native call in "vibe" mode is Vibe\'s own business', async () => {
-    const h = harness({ turns: [RAN_TURN("done")] }, { hostTools: [], toolMode: "vibe" })
-    await h.ready()
-    const settled = await h.settle({ prompt: userPrompt("write it") })
-    expect(settled.error).toBeUndefined()
+    const soft = harness(
+      {
+        turns: [
+          [
+            { call: { id: "n1", tool: "write_file", input: { filePath: "probe.txt", content: "x" } } },
+            { update: { id: "n1", status: "completed", text: "wrote probe.txt" } },
+            { text: "done" },
+          ],
+        ],
+      },
+      { hostTools: [], toolMode: "vibe" },
+    )
+    await soft.ready()
+    const settled = await soft.settle({ prompt: userPrompt("write it") })
     expect(toolResults(settled.parts)).toEqual([
       { type: "tool-result", toolCallId: "n1", toolName: "write_file", result: "wrote probe.txt", isError: false },
     ])
-    expect(text(settled.parts)).toBe("done")
-    expect(toasts(h)).toEqual([])
-    expect(fences(h)).toEqual([])
-    await h.dispose()
+    endedClean(settled, soft, "done")
+    await soft.dispose()
   })
 })
 
