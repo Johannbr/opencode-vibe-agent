@@ -298,7 +298,10 @@ interface Step {
     readonly id: string
     readonly status?: string
     readonly text?: string
+    /** The `rawOutput.error` shorthand: the string Vibe puts under `error`. */
     readonly error?: string
+    /** The whole `rawOutput`, when the update needs more than that shorthand. */
+    readonly rawOutput?: unknown
     readonly withInput?: { readonly tool: string; readonly input: unknown }
   }
   /**
@@ -1031,6 +1034,7 @@ async function runSteps(steps: ReadonlyArray<Step>, sessionId: string, promptId:
             ? {}
             : { content: [{ type: "content", content: { type: "text", text: change.text ?? change.error ?? "" } }] }),
           ...(change.error === undefined ? {} : { rawOutput: { error: change.error } }),
+          ...(change.rawOutput === undefined ? undefined : { rawOutput: change.rawOutput }),
         },
         sessionId,
       )
