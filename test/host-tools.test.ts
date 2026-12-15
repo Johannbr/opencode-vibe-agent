@@ -1797,21 +1797,48 @@ describe("the wake ledger", () => {
     await revived.dispose()
   })
 
-  test("the pending set is fed by inbox events and drained by delivery", async () => {
+  test("the pending set is fed by every background result, and by nothing else", async () => {
     const h = harness({ turns: [[{ text: "woken" }]] }, { hostTools: ["subagent"] })
     await h.ready()
-    h.sessions.inboxEvent("session.inbox.enqueued", {
+    /** The metadata a background notification carries: its source, and the id of the work. */
+    type Metadata = { readonly source: string; readonly jobID?: string; readonly childID?: string; readonly shellID?: string }
+    const enqueue = (inboxID: string, metadata: Metadata) =>
+      h.sessions.inboxEvent("session.inbox.enqueued", {
+        sessionID: "session-1",
+        inboxID,
+        item: { type: "synthetic", payload: { metadata } },
+      })
+    enqueue("msg_in", { source: "subagent", childID: "ses_child" })
+    // The widened filter (§3.9): a shell command OpenCode moved to the background, a code-mode
+    // job and generated media all wake the session, each naming the work it reports.
+    enqueue("msg_shell", { source: "shell", shellID: "sh_1", jobID: "sh_1" })
+    enqueue("msg_code", { source: "codemode", jobID: "job_1" })
+    enqueue("msg_image", { source: "generate_image", jobID: "job_2" })
+    enqueue("msg_video", { source: "generate_video", jobID: "job_3" })
+    // A source this build does not know, and a background item that names no work, are not
+    // wakes: the id is what says which run a message reports.
+    enqueue("msg_other", { source: "todo" })
+    enqueue("msg_noid", { source: "shell" })
+    expect(
+      h.sessions.wakeIdsFor("session-1", [
+        "msg_in",
+        "msg_shell",
+        "msg_code",
+        "msg_image",
+        "msg_video",
+        "msg_other",
+        "msg_noid",
+        "msg_x",
+      ]),
+    ).toEqual(["msg_in", "msg_shell", "msg_code", "msg_image", "msg_video"])
+    // The note says what woke the session, so a report reads it from one line.
+    const notes = h.events.filter((event) => event.event === "wake.enqueued")
+    expect(notes[1]!.data).toEqual({
       sessionID: "session-1",
-      inboxID: "msg_in",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      notification: "msg_shell",
+      source: "shell",
+      id: "sh_1",
     })
-    // Not a subagent synthetic: never enters the pending set.
-    h.sessions.inboxEvent("session.inbox.enqueued", {
-      sessionID: "session-1",
-      inboxID: "msg_other",
-      item: { type: "synthetic", payload: { metadata: { source: "shell" } } },
-    })
-    expect(h.sessions.wakeIdsFor("session-1", ["msg_in", "msg_other", "msg_x"])).toEqual(["msg_in"])
     await h.drive({ prompt: userPrompt(wakeBlock("woken")), wakes: ["msg_in"] })
     // Delivered: out of the pending set, committed in the row.
     expect(h.sessions.wakeIdsFor("session-1", ["msg_in"])).toEqual([])
@@ -1827,7 +1854,7 @@ describe("the wake ledger", () => {
     const enqueued = (inboxID: string) => ({
       sessionID: "session-1",
       inboxID,
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     h.sessions.inboxEvent("session.inbox.enqueued", enqueued("msg_pending"))
     h.sessions.inboxEvent("session.inbox.enqueued", enqueued("msg_delivered"))
@@ -1863,7 +1890,7 @@ describe("the wake ledger", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: "session-1",
       inboxID: "msg_after",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     // An ordinary turn, carrying no wake, still writes the row.
     await h.drive({ prompt: conversation("hello", "two") })
@@ -1900,7 +1927,7 @@ describe("the wake ledger", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: "session-1",
       inboxID: "msg_one",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     expect(h.sessions.wakeIdsFor("session-1", ["msg_one"])).toEqual(["msg_one"])
     await h.drive({ prompt: userPrompt(wakeBlock("one")), wakes: ["msg_one"] })
@@ -1944,7 +1971,7 @@ describe("the wake ledger", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: "session-1",
       inboxID: "msg_dup",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     // Delivered already, so it cannot also be pending.
     expect(h.sessions.wakeIdsFor("session-1", ["msg_dup"])).toEqual([])

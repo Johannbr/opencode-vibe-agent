@@ -457,6 +457,23 @@ export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: str
 export const WAKE_CHANNEL = "wakes"
 
 /**
+ * The synthetic inbox items this plugin delivers as a wake (ARCHITECTURE §3.9): every background
+ * result OpenCode publishes, not only a subagent's. The `source` strings are the host's own —
+ * `shell/result.ts:85`, `session/subagent-completion.ts:92`, `codemode/job.ts:19`,
+ * `tool/plugin/image-generate.ts:211-219` and `tool/plugin/video-generate.ts:168` in the v2.4.2
+ * checkout — and each item carries the id of the work it reports (`jobID`, `childID` or
+ * `shellID`), which is what the `wake.enqueued` note records. The ledger still keys on the
+ * notification id alone.
+ */
+export const BACKGROUND_SOURCES: ReadonlySet<string> = new Set([
+  "shell",
+  "subagent",
+  "codemode",
+  "generate_image",
+  "generate_video",
+])
+
+/**
  * The host's inbox events this plugin listens to (ARCHITECTURE §3.5, §3.9). An enqueue
  * carries the item, so it is where a `steer` delivery and a synthetic subagent
  * notification arrive; a delivery change promotes a queued message into a steer; and a

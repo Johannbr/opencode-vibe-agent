@@ -496,7 +496,7 @@ describe("delivery accounting", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: "session-1",
       inboxID: "msg_w",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     expect(h.sessions.wakeIdsFor("session-1", ["msg_w"])).toEqual(["msg_w"])
 
@@ -1253,7 +1253,7 @@ describe("one accepted turn's durable writes", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: "session-1",
       inboxID: "msg_w",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     h.open("turn-may-end")
     const result = await turn

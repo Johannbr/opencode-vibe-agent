@@ -20,6 +20,7 @@ import type { LanguageModelV3Prompt, LanguageModelV3Usage } from "@ai-sdk/provid
 import type { CreateElicitationRequest, CreateElicitationResponse } from "@agentclientprotocol/sdk"
 import { Effect, Fiber, Option, Schema } from "effect"
 import {
+  BACKGROUND_SOURCES,
   COMPACT_COMMAND,
   NATIVE_TOOL_NAMES,
   PROVIDER_ID,
@@ -380,6 +381,20 @@ const COMPACT_CONTENT = Schema.Struct({
       text: Schema.optional(Schema.String),
     }),
   ),
+})
+
+/**
+ * The metadata a synthetic background notification carries (`shell/result.ts:85`,
+ * `session/subagent-completion.ts:92`, `codemode/job.ts:19`, `tool/plugin/image-generate.ts:211-219`,
+ * `tool/plugin/video-generate.ts:168` in the v2.4.2 checkout): the source of the work, and the id
+ * it is reported under. Decoded rather than probed, because the item is wire data from another
+ * process; excess properties are stripped, and the real items carry several.
+ */
+const BACKGROUND_METADATA = Schema.Struct({
+  source: Schema.String,
+  jobID: Schema.optional(Schema.String),
+  childID: Schema.optional(Schema.String),
+  shellID: Schema.optional(Schema.String),
 })
 
 /**
@@ -5500,7 +5515,7 @@ export class Sessions {
           sessionID?: unknown
           inboxID?: unknown
           delivery?: unknown
-          item?: { type?: unknown; delivery?: unknown; payload?: { metadata?: { source?: unknown } } }
+          item?: { type?: unknown; delivery?: unknown; payload?: { metadata?: unknown } }
         }
       | undefined
     if (typeof record?.sessionID !== "string" || typeof record.inboxID !== "string") return
@@ -5510,9 +5525,18 @@ export class Sessions {
       return
     }
     if (type === "session.inbox.enqueued" && record.item?.type === "synthetic") {
-      // The wake ledger is the bridge's (§3.9): with it off nothing reads it, and a
-      // synthetic item is a background result, never a steer.
-      if (this.bridge === undefined || record.item.payload?.metadata?.source !== "subagent") return
+      // The wake ledger is the bridge's (§3.9): with it off nothing reads it, and a synthetic
+      // item is a background result, never a steer. Every background result is one — a shell
+      // command OpenCode moved to the background, a subagent, a code-mode job, generated
+      // media — and each names the work it reports by an id; the ledger still keys on the
+      // notification id alone, and the id is recorded so a line names what woke the session.
+      if (this.bridge === undefined) return
+      const metadata = Option.getOrUndefined(
+        Schema.decodeUnknownOption(BACKGROUND_METADATA)(record.item.payload?.metadata),
+      )
+      if (metadata === undefined || !BACKGROUND_SOURCES.has(metadata.source)) return
+      const background = metadata.jobID ?? metadata.childID ?? metadata.shellID
+      if (background === undefined || background.length === 0) return
       // An id the ledger already commits was delivered: publishing it again would refuse
       // every later request that still carries it (§3.9). Before `restore` has read the
       // row this reading is empty; `restore` subtracts the row's committed ids from the
@@ -5522,7 +5546,7 @@ export class Sessions {
       const set = this.pendingWakes.get(sessionID) ?? new Set<string>()
       set.add(inboxID)
       this.pendingWakes.set(sessionID, set)
-      this.note("wake.enqueued", { sessionID, notification: inboxID })
+      this.note("wake.enqueued", { sessionID, notification: inboxID, source: metadata.source, id: background })
       return
     }
     const steer =

@@ -203,7 +203,7 @@ describe("a session with nothing to do", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: SESSION,
       inboxID: "in_1",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
 
     await survivesPause(h)
