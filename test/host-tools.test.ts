@@ -10,7 +10,7 @@
 
 import { describe, expect, test } from "bun:test"
 
-import { realpathSync } from "node:fs"
+import { copyFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 
 import { createServer } from "node:net"
 
@@ -46,9 +46,11 @@ import { MAX_IMAGE_BYTES } from "../src/model/prompt.ts"
 
 import { toolResultOf } from "../src/acp/sessions.ts"
 
+import { running } from "../src/runtime/process.ts"
 import { register } from "../src/runtime/router.ts"
 
 import {
+  BRIDGE_SCRIPT,
   conversation,
   finish,
   harness,
@@ -127,11 +129,17 @@ const PASSED: LanguageModelV3CallOptions["tools"] = [
 
 /**
  * The request OpenCode sends after it executed the injected native tool: the
- * history plus the tool result for the parked call's injected id.
+ * history plus the tool result for the parked call's injected id. One call, or
+ * several when the host carried more than one user message in between.
  */
-function continuation(userText: string, toolCallId: string, output: LanguageModelV3ToolResultOutput): LanguageModelV3Prompt {
+function continuation(
+  userText: string | readonly string[],
+  toolCallId: string,
+  output: LanguageModelV3ToolResultOutput,
+): LanguageModelV3Prompt {
+  const texts = typeof userText === "string" ? [userText] : userText
   return [
-    { role: "user", content: [{ type: "text", text: userText }] },
+    ...texts.map((text) => ({ role: "user" as const, content: [{ type: "text" as const, text }] })),
     {
       role: "assistant",
       content: [{ type: "tool-call", toolCallId, toolName: "subagent", input: SUBAGENT_INPUT }],
@@ -1141,7 +1149,7 @@ describe("a parked bridged call", () => {
     const turn2 = h.driveLive({ prompt: conversation("delegate this", "delegate again") })
     const secondId = await parked(turn2)
     await h.settle({
-      prompt: continuation2("delegate this", "delegate again", secondId, {
+      prompt: continuation(["delegate this", "delegate again"], secondId, {
         type: "execution-denied",
         reason: "The user declined this tool call",
       }),
@@ -1710,12 +1718,18 @@ ${SYSTEM}`)])
     await h.dispose()
   })
 
-  test("a turn with no bridge is refused before a child is spawned", async () => {
-    const h = harness({ turns: [] }, { toolMode: "opencode" })
+  test.each([
+    ["the generic cause", undefined],
+    ["the cause activation configured", 'the "hostTools" option turns the bridge off'],
+  ])("a turn with no bridge is refused and the refusal names %s", async (_, cause) => {
+    // Activation's cause wins over the generic one: it is the sentence that says which setting
+    // turned the bridge off, and the session has nothing to add to it.
+    const h = harness({ turns: [] }, { toolMode: "opencode", bridgeUnavailable: cause })
     const result = await h.settle({ prompt: userPrompt("one") })
     const message =
-      'vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (the bridge is not ' +
-      'running). Set "toolMode": "vibe" (plugin option or vibe-agent.json) to use Vibe' + "'s own tools."
+      'vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start ' +
+      `(${cause ?? "the bridge is not running"}). Set "toolMode": "vibe" (plugin option or vibe-agent.json) to ` +
+      "use Vibe's own tools."
     // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
     expect((result.error as Error).message).toBe(message)
     // One sentence, twice: the stream error a user reads and the toast beside it, whose log line
@@ -1725,24 +1739,6 @@ ${SYSTEM}`)])
     ])
     expect(h.entries("start")).toHaveLength(0)
     expect(h.prompts()).toHaveLength(0)
-    await h.dispose()
-  })
-
-  test("a configured cause is the one the refusal names", async () => {
-    // Activation's cause wins over the generic one: it is the sentence that says which setting
-    // turned the bridge off, and the session has nothing to add to it.
-    const h = harness(
-      { turns: [] },
-      { hostTools: [], toolMode: "opencode", bridgeUnavailable: 'the "hostTools" option turns the bridge off' },
-    )
-    const result = await h.settle({ prompt: userPrompt("one") })
-    // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
-    expect((result.error as Error).message).toBe(
-      'vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (the "hostTools" ' +
-        'option turns the bridge off). Set "toolMode": "vibe" (plugin option or vibe-agent.json) to use Vibe' +
-        "'s own tools.",
-    )
-    expect(h.entries("start")).toHaveLength(0)
     await h.dispose()
   })
 
@@ -1760,6 +1756,29 @@ ${SYSTEM}`)])
     // The one sentence reaches the toast as well as the stream (§3.11).
     expect(h.notified.filter((entry) => entry.level === "error").map((entry) => entry.message)).toEqual([message])
     expect(h.prompts()).toHaveLength(0)
+    await h.dispose()
+  })
+
+  test("a hello does not outlive the child that made it", async () => {
+    // The pipe is the child's, not the session's: a session whose child was retired meets a new
+    // one whose bridge never connects, and that turn has no tools to run with.
+    const script = join(mkdtempSync(join(tmpdir(), "vibe-bridge-")), "bridge.mjs")
+    copyFileSync(BRIDGE_SCRIPT, script)
+    const h = harness(
+      { turns: [[{ text: "one" }]] },
+      { hostTools: [], toolMode: "opencode", bridgeScript: script, idleTimeoutMs: 100 },
+    )
+    await h.ready()
+    const tools = [tool("read")]
+    expect((await h.settle({ prompt: systemPrompt(SYSTEM, "one"), tools })).error).toBeUndefined()
+    // The first child's bridge said hello, and that child is gone before the next turn.
+    expect(h.events.some((entry) => entry.event === "tools.advertised")).toBe(true)
+    // The child, and the bridge the retirement closed with it, are gone before the next turn.
+    expect(await waitFor(() => (running() === 0 ? true : undefined), 10_000)).toBe(true)
+    rmSync(script)
+    const next = await h.settle({ prompt: conversation("one", "two"), tools })
+    // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
+    expect((next.error as Error).message).toContain("the bridge did not say hello after `session/new`")
     await h.dispose()
   })
 })
@@ -2258,24 +2277,6 @@ describe("the wake ledger", () => {
     await revived.dispose()
   })
 })
-
-/** The two-message continuation for the second-round deny test. */
-function continuation2(
-  first: string,
-  second: string,
-  toolCallId: string,
-  output: LanguageModelV3ToolResultOutput,
-): LanguageModelV3Prompt {
-  return [
-    { role: "user", content: [{ type: "text", text: first }] },
-    { role: "user", content: [{ type: "text", text: second }] },
-    {
-      role: "assistant",
-      content: [{ type: "tool-call", toolCallId, toolName: "subagent", input: SUBAGENT_INPUT }],
-    },
-    { role: "tool", content: [{ type: "tool-result", toolCallId, toolName: "subagent", output }] },
-  ]
-}
 
 describe("the provider stream hand-off", () => {
   /** Reads one provider stream to its end, the way the host consumes it. */

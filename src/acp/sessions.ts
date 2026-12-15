@@ -575,12 +575,10 @@ interface Live {
   readonly closing: { value: boolean }
   /**
    * Whether this turn's stream already ended at a parked call and no request has attached to
-   * it since (§4.6). Everything it emits while detached goes to `backlog`, because the host
-   * closed the stream it was writing to.
+   * it since (§4.6). Everything it emits while detached goes to its entry's `backlog`, because
+   * the host closed the stream it was writing to.
    */
   detached: boolean
-  /** What a detached turn produced after its stream ended, replayed by the next request. */
-  backlog: TurnEvent[]
   /** Every call of this turn, by ACP call id: announced, consumed and settled. */
   readonly calls: Map<string, Call>
   readonly fibers: Set<Fiber.Fiber<void, unknown>>
@@ -2171,7 +2169,7 @@ export class Sessions {
     // `"opencode"` mode's tools are all bridged ones (§4.6): a bridge that is not there leaves
     // the session with nothing to call, so the turn is refused before a child is spawned, and
     // the sentence names the cause and the mode that needs no bridge at all.
-    if (this.mode === "opencode" && (this.bridge === undefined || this.options.bridgeUnavailable !== undefined)) {
+    if (this.mode === "opencode" && this.bridge === undefined) {
       throw this.refuseBridge(this.options.bridgeUnavailable ?? "the bridge is not running")
     }
     // What the host offered this request; the bridge advertises the same set.
@@ -2548,7 +2546,7 @@ export class Sessions {
     for (const park of this.parks.values()) {
       if (park.state !== "background") continue
       const entry = this.entries.get(park.sessionID)
-      const swallowed = (entry?.backlog?.length ?? 0) + (entry?.live?.backlog.length ?? 0) > 0
+      const swallowed = (entry?.backlog?.length ?? 0) > 0
       this.lose(park, "the plugin stopped", swallowed)
     }
     this.abandonParks(undefined, "dispose")
@@ -2863,7 +2861,6 @@ export class Sessions {
       fibers: new Set(),
       delivered: false,
       detached: false,
-      backlog: [],
     }
     // A turn that carries no notification ids has no `wakes` at all, rather than an empty one.
     if (input.wakes !== undefined && input.wakes.length > 0) live.wakes = input.wakes
@@ -2875,11 +2872,6 @@ export class Sessions {
       if (reverted && !unverified) this.revertPending.delete(sessionID)
     } finally {
       if (entry.live === live) entry.live = undefined
-      // What a detached turn produced after its stream ended outlives it: the request that
-      // meets the session next replays it, because no other stream will (§4.6).
-      if (live.detached && live.backlog.length > 0) {
-        entry.backlog = [...(entry.backlog ?? []), ...live.backlog]
-      }
       // A turn that ends with a park still live never answers it: the park
       // is failed closed rather than left for a caller that is gone.
       this.abandonParks(sessionID, "turn ended")
@@ -4288,11 +4280,19 @@ export class Sessions {
     throw this.refuseBridge("the bridge did not say hello after `session/new`")
   }
 
-  /** The one refusal `"opencode"` mode raises, as one notice and one stream error (§3.11). */
-  private refuseBridge(cause: string): Refused {
-    const refusal = new Refused(bridgeRefusal(cause))
-    this.options.notify?.("error", refusal.message, refusedLine(refusal.message))
+  /**
+   * A fail-closed refusal: the sentence as the stream error a user reads, and the same one as
+   * a toast, whose line drops the marker only a log line would repeat (§3.11).
+   */
+  private refuse(text: string): Refused {
+    const refusal = new Refused(text)
+    this.options.notify?.("error", text, refusedLine(text))
     return refusal
+  }
+
+  /** The one refusal `"opencode"` mode raises. */
+  private refuseBridge(cause: string): Refused {
+    return this.refuse(bridgeRefusal(cause))
   }
 
   private async open(client: AcpClient, entry: Entry, live?: Live): Promise<SessionResponse> {
@@ -4575,11 +4575,9 @@ export class Sessions {
         this.options.notify?.("error", error.message, refusedLine(error.message))
         throw error
       }
-      const refusal = new Refused(
+      throw this.refuse(
         `vibe-agent: the credential check failed, so the request is refused (${sanitize(error, 400)})`,
       )
-      this.options.notify?.("error", refusal.message, refusedLine(refusal.message))
-      throw refusal
     }
     entry.checkedModel = key
   }
@@ -4621,9 +4619,7 @@ export class Sessions {
     if (this.options.allowPayg !== false) return
     const balance = entry.balance
     if (balance?.usage === undefined || balance.usage < 100) return
-    const refusal = new Refused(paygOff(balance.reset))
-    this.options.notify?.("error", refusal.message, refusedLine(refusal.message))
-    throw refusal
+    throw this.refuse(paygOff(balance.reset))
   }
 
   /**
@@ -4654,9 +4650,7 @@ export class Sessions {
    */
   private explained(failure: Error, entry: Entry): Error {
     if (!OUT_OF_ALLOWANCE.test(failure.message)) return failure
-    const refusal = new Refused(outOfAllowance(entry.balance?.reset))
-    this.options.notify?.("error", refusal.message, refusedLine(refusal.message))
-    return refusal
+    return this.refuse(outOfAllowance(entry.balance?.reset))
   }
 
   // -------------------------------------------------------------------- stream
@@ -4900,10 +4894,7 @@ export class Sessions {
     if (wasDenied) return
     // One error and one toast for the first such call: the sentence travels as the stream
     // error, whose line drops the marker only a log line would repeat (§3.11).
-    if (live.violation === undefined) {
-      this.options.notify?.("error", text, refusedLine(text))
-      live.violation = new Refused(text)
-    }
+    if (live.violation === undefined) live.violation = this.refuse(text)
     // A turn that already reported its finish has nothing left to stop; its error is
     // still owed, and `start` throws it after the reply.
     if (!live.finished.value) void this.fence(live, `native ${call.tool} ran`)
@@ -5457,14 +5448,14 @@ export class Sessions {
     this.note("park.injected", { sessionID: park.sessionID, toolCallId: park.toolCallId, tool: park.tool, rpcId: park.rpcId })
     // The host has closed this stream at the call it now owns, and the turn runs on past it:
     // from here its output is buffered for whichever request attaches next (§4.6).
-    if (this.hybrid) this.detach(live)
+    if (this.hybrid) this.detach(entry, live)
   }
 
   /** Hands the rest of a detached turn to its backlog, which the next request replays (§4.6). */
-  private detach(live: Live): void {
+  private detach(entry: Entry | undefined, live: Live): void {
     live.detached = true
     live.emit = (event) => {
-      live.backlog.push(event)
+      if (entry !== undefined) (entry.backlog ??= []).push(event)
     }
   }
 
@@ -5579,7 +5570,7 @@ export class Sessions {
    * sentence — and a decline leaves its turn running, because OpenCode's own decline is what
    * the user saw on the tool part.
    */
-  private denied(park: Park, text: string, reason: string): void {
+  private declined(park: Park, text: string, reason: string): void {
     this.drop(park)
     park.state = "failed"
     park.failure = reason
@@ -5624,7 +5615,7 @@ export class Sessions {
     const text =
       `vibe-agent: the bridged call ${park.tool} (${park.toolCallId}) was not started within ${seconds} s; ` +
       `nothing ran.`
-    this.denied(park, text, "not started")
+    this.declined(park, text, "not started")
     this.options.notify?.("warning", text)
   }
 
@@ -5660,7 +5651,7 @@ export class Sessions {
         return
       }
       if (declined) {
-        this.denied(park, REJECTED, "declined by the user")
+        this.declined(park, REJECTED, "declined by the user")
         void this.carrier(park)
         return
       }
@@ -5997,11 +5988,8 @@ export class Sessions {
    * request emits no measurement of its own and the turn's remainder would go uncounted.
    */
   private flush(input: RunInput, entry: Entry | undefined): void {
-    const buffered = [...(entry?.backlog ?? []), ...(entry?.live?.backlog ?? [])]
-    if (entry !== undefined) {
-      entry.backlog = undefined
-      if (entry.live !== undefined) entry.live.backlog = []
-    }
+    const buffered = entry?.backlog ?? []
+    if (entry !== undefined) entry.backlog = undefined
     for (const event of buffered) {
       if (event.type === "finish") continue
       input.emit(event)
@@ -6385,6 +6373,10 @@ export class Sessions {
     // Whatever ends the child, no clock outlives it: a timer left behind would fire on a
     // session whose child is already gone, and dispose must leave nothing scheduled.
     this.stopIdle(entry)
+    // The pipe is that child's, so its hello and its silence say nothing about the one that
+    // replaces it: the next turn waits for a hello of its own (§4.6).
+    this.hellos.delete(entry.sessionID)
+    this.unheard.delete(entry.sessionID)
     entry.idleRetired = idle ? true : undefined
     const client = entry.child
     if (!client) return entry.closing ?? Promise.resolve()
