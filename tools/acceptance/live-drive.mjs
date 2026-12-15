@@ -28,6 +28,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { pendingPermissions as askList, replyPermission as askReply } from "./permissions.mjs"
 
 const WIN = (value) => String(value).replaceAll("\\", "/")
 const ts = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "")
@@ -601,13 +602,8 @@ async function main() {
     const sent = await api("POST", `/session/${sessionID}/command`, body, options.timeoutMs ?? 60000)
     return { status: sent.status, json: sent.json }
   }
-  const pendingPermissions = async (sessionID) =>
-    (await api("GET", `/session/${sessionID}/permission`, undefined, 20000)).json?.data ?? []
-  const replyPermission = async (sessionID, requestID, decision, message) => {
-    const body = { decision }
-    if (message !== undefined) body.message = message
-    return api("POST", `/session/${sessionID}/permission/${requestID}/reply`, body)
-  }
+  const pendingPermissions = async (sessionID) => askList(api, sessionID)
+  const replyPermission = async (sessionID, requestID, decision, message) => askReply(api, sessionID, requestID, decision, message)
   const noteIndex = () => notes.length
   const notesSince = (index) => notes.slice(index)
   const endCount = (sessionID) => notes.filter((entry) => entry.note.startsWith("turn.ended ") && entry.note.includes(`"sessionID":"${sessionID}"`)).length
