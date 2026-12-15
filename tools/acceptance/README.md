@@ -36,11 +36,13 @@ copy through a tap wrapper, because `opencode serve` does not forward a plugin's
 |---|---|
 | `--tool-mode opencode\|vibe` | writes the plugin option `toolMode`; unset leaves the plugin default |
 | `--permission ask` | OpenCode asks for `shell` and `edit`; `--permission default` leaves its own policy alone |
-| `--answer once,always,reject` | answers the parent session's asks in arrival order, each after `--answer-delay-ms` (default 0); asks past the list stay unanswered |
+| `--answer once,always,reject` | answers the asks of every session the run lists, in the order the rig first observes them, each after `--answer-delay-ms` (default 0) counted from that observation; asks past the list stay unanswered |
 | `--linger-ms <ms>` | keeps streaming after the parent turn ends, so a wake turn is captured |
 
-The asks and their answers land in `summary.json` (`permissions`), with each ask's arrival and
-answer times; `turnEnds` counts the turns the plugin reported per session.
+The asks and their answers land in `summary.json` (`permissions`), each with its session, tool and
+resources, `askedAt` (when the rig's 500 ms poll first saw it; the delay counts from there) and
+`answeredAt`/`reply` once a reply was accepted. An ask is recorded with `--permission ask` even
+without `--answer`. `turnEnds` counts the turns the plugin reported per session.
 
 Budget one delegation prompt plus the wake turns it provokes. Do not retry with a second prompt.
 

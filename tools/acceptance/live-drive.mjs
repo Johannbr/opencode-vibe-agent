@@ -602,7 +602,7 @@ async function main() {
     const sent = await api("POST", `/session/${sessionID}/command`, body, options.timeoutMs ?? 60000)
     return { status: sent.status, json: sent.json }
   }
-  const pendingPermissions = async (sessionID) => askList(api, sessionID)
+  const pendingPermissions = async (sessionID) => (await askList(api, sessionID)).asks
   const replyPermission = async (sessionID, requestID, decision, message) => askReply(api, sessionID, requestID, decision, message)
   const noteIndex = () => notes.length
   const notesSince = (index) => notes.slice(index)

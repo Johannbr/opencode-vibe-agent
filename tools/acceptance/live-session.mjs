@@ -25,10 +25,11 @@
 // single-purpose run such as the instructions leg needs no child of its own.
 //
 // `--tool-mode` writes the plugin option `toolMode` and is left unset by default, so the
-// plugin's own default applies. `--permission ask` has OpenCode ask for `shell` and `edit`.
-// `--answer` replies to the asks the parent session publishes, in arrival order, each after
-// `--answer-delay-ms` measured from that ask's arrival; asks past the list stay unanswered
-// and are recorded that way. `--linger-ms` keeps streaming after the parent turn ends, until
+// plugin's own default applies. `--permission ask` has OpenCode ask for `shell` and `edit`,
+// and every ask a listed session publishes is recorded. `--answer` replies to those asks in
+// the order the rig first observes them, each after `--answer-delay-ms` counted from that
+// observation (the asks are polled every 500 ms); asks past the list stay unanswered and are
+// recorded that way. `--linger-ms` keeps streaming after the parent turn ends, until
 // the window is over and no later turn is running, so a background result's wake turn lands
 // in the transcript instead of being cut off with the server. The run's own 240 s staleness
 // stop still bounds a quiet window.
@@ -589,6 +590,8 @@ async function main() {
   let stopReason = null
   // `--answer` and `--linger-ms` state: written into summary.json from the finally block.
   const asks = []
+  const askSessions = new Set()
+  const askRouteStatus = new Map()
   let answerTimer
   let lingerFrom = 0
 
@@ -619,30 +622,45 @@ async function main() {
     if (!parentId) throw new Error(`could not create a session after ${attempt} attempts (see ${serveLog})`)
     whisper(`parent session ${parentId}`)
 
-    // `--answer`: every ask the parent publishes, answered in arrival order, each after the
-    // delay measured from its own arrival. Polled off the main loop because an ask can arrive
-    // while the run is still waiting for activation or the catalogue.
-    if (answers.length > 0) {
+    // `--answer` and `--permission ask`: every ask the sessions the run lists publish, answered
+    // in the order the rig first observes them, each after the delay measured from that
+    // observation. Polled off the main loop because an ask can arrive while the run is still
+    // waiting for activation or the catalogue.
+    askSessions.add(parentId)
+    if (answers.length > 0 || args.permission === "ask") {
       let answering = false
       answerTimer = setInterval(async () => {
         if (answering) return
         answering = true
         try {
-          for (const request of await pendingPermissions(api, parentId)) {
-            const requestID = request.id ?? request.requestID
-            let ask = asks.find((entry) => entry.requestID === requestID)
-            if (ask === undefined) {
-              ask = { requestID, action: request.action, resources: request.resources, askedAt: now(), answeredAt: null, reply: null, status: null }
-              asks.push(ask)
-              whisper(`ask ${requestID} ${request.action} ${JSON.stringify(request.resources)}`)
+          for (const sessionID of askSessions) {
+            const listed = await pendingPermissions(api, sessionID)
+            // A dead route is not "no asks": said once per status, not once per 500 ms.
+            if (askRouteStatus.get(sessionID) !== listed.status) {
+              if (listed.status !== 200) whisper(`permission list for ${sessionID}: status ${listed.status}`)
+              askRouteStatus.set(sessionID, listed.status)
             }
-            if (ask.reply !== null) continue
-            const reply = answers[asks.indexOf(ask)]
-            if (reply === undefined || Date.now() - Date.parse(ask.askedAt) < answerDelayMs) continue
-            ask.status = (await replyPermission(api, parentId, requestID, reply)).status
-            ask.reply = reply
-            ask.answeredAt = now()
-            whisper(`ask ${requestID} answered ${reply} -> ${ask.status}`)
+            if (listed.status !== 200) continue
+            for (const request of listed.asks) {
+              const requestID = request.id ?? request.requestID
+              let ask = asks.find((entry) => entry.sessionID === sessionID && entry.requestID === requestID)
+              if (ask === undefined) {
+                ask = { sessionID, requestID, action: request.action, resources: request.resources, askedAt: now(), answeredAt: null, reply: null, status: null }
+                asks.push(ask)
+                whisper(`ask ${requestID} in ${sessionID} ${request.action} ${JSON.stringify(request.resources)}`)
+              }
+              if (ask.reply !== null) continue
+              const reply = answers[asks.indexOf(ask)]
+              if (reply === undefined || Date.now() - Date.parse(ask.askedAt) < answerDelayMs) continue
+              const answered = await replyPermission(api, sessionID, requestID, reply)
+              ask.status = answered.status
+              // Only a 2xx is an answer: anything else stays open and is retried next tick.
+              if (answered.status >= 200 && answered.status < 300) {
+                ask.reply = reply
+                ask.answeredAt = now()
+              }
+              whisper(`ask ${requestID} answered ${reply} -> ${answered.status}`)
+            }
           }
         } catch {
           /* the next tick retries */
@@ -780,6 +798,8 @@ async function main() {
       for (const session of sessions) {
         const sessionId = session?.id
         if (!sessionId) continue
+        // The answer poller follows every session the run lists, children included.
+        askSessions.add(sessionId)
         const model = modelOf(session)
         if (model !== undefined) observed.add(model)
         const messages = (await api("GET", `/session/${sessionId}/message`)).json?.data ?? []

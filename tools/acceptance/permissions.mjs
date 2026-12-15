@@ -3,8 +3,11 @@
 // `live-drive.mjs` hands a scenario the ask list and the reply; `live-session.mjs` answers
 // asks itself. Both call the same two routes, so they are written once here.
 
-export const pendingPermissions = async (api, sessionID) =>
-  (await api("GET", `/session/${sessionID}/permission`, undefined, 20000)).json?.data ?? []
+/** The asks a session has open, with the status of the list call itself. */
+export const pendingPermissions = async (api, sessionID) => {
+  const listed = await api("GET", `/session/${sessionID}/permission`, undefined, 20000)
+  return { status: listed.status, asks: listed.json?.data ?? [] }
+}
 
 export const replyPermission = async (api, sessionID, requestID, decision, message) => {
   const body = { decision }
