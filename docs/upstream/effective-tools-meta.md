@@ -8,18 +8,18 @@ catalogue, but layers above them — an agent profile, an enforced org/admin con
 client only finds out when one arrives as a `tool_call` at `status: "in_progress"`, after the call has started. For
 `write_file` or `bash` the side effect can land first; given the set up front, the client refuses the session.
 
-## Observed — vibe-acp 3.2.3, ACP schema 1.23.0
+## Observed — vibe-acp 3.2.3
 
-`session/new` returns `field_meta` from `_trust_meta` (`vibe/acp/agent.py`), which carries only `workspace_trust`:
+`session/new` returns `field_meta` from `_trust_meta` (`acp/agent.py`), which carries only `workspace_trust`:
 
 ```json
 {"sessionId": "…", "modes": {…}, "configOptions": […],
- "_meta": {"workspace_trust": {"status": "trusted", "details": null}}}
+ "_meta": {"workspace_trust": {"status": "…", "details": null}}}
 ```
 
-`session/load` and `session/resume` return the same `field_meta`. `configOptions` are model, thinking level and mode.
-The extension methods (`auth/*`, `config/schema`, `session/set_title`, `loops/*`, `session/delete`, `trust/*`,
-`rewind/*`, `review/*`, `connectors/*`, `identity/*`, `logLevel/*`, `voice/*`) include none that reads tools.
+`_load_session` and `_resume_session` in the same file return the same `field_meta`. The extension methods (`auth/*`,
+`config/schema`, `session/set_title`, `loops/*`, `session/delete`, `trust/*`, `rewind/*`, `review/*`, `connectors/*`,
+`identity/*`, `logLevel/*`, `voice/*`) include none that reads tools.
 
 Minimal reproduction:
 
@@ -42,18 +42,20 @@ Add the effective tool names to the `_meta` of the `session/new`, `session/load`
 
 Names as the model calls them: builtins and runtime tools bare, declared MCP tools qualified. One flat list is enough;
 a client matches the names it knows and ignores the rest. It has to be read after the agent profile, session options
-and enforced config resolve, and the app server already builds it (`tools=[ToolSummary(name=name) for name in tools]`
-in `build_unified_runtime_snapshot`); the ACP projection is what is missing.
+and enforced config resolve. The app server computes the catalogue half already: `build_unified_runtime_snapshot`
+(`app_server/_runtime.py`) emits one `ToolSummary` (`app_server/models.py`) per catalogue name. The ACP projection, and
+the names the session's declared MCP servers add, are what is missing.
 
 ## Why existing levers do not cover it
 
 - `config/schema` returns a schema, not values, and `_meta.workspace_trust` is the only session fact in the response.
-- No extension method reads tools; `config/effective/read` exists on the app server, and a separate
-  `vibe-app-server` process would open its own session rather than answer for this one.
+- No extension method reads tools. `config/effective/read` exists on the app server (`app_server/protocol.py`), and a
+  separate `vibe-app-server` process would open its own session: its native set should match, since ACP-declared
+  servers only add tools, but we have not tested that.
 - The first `tool_call` update is the earliest signal a client has, and it describes a call that already started.
 - `VIBE_DISABLED_TOOLS` is version-keyed: a native name a later release adds is in nobody's list.
 
 ## Related
 
-- https://github.com/mistralai/mistral-vibe/issues/1692 — the fixed bound applies to `run_typescript`, one of the
+- https://github.com/mistralai/mistral-vibe/issues/1692 — the fixed program budget behind `run_typescript`, one of the
   runtime tools this would make visible.
