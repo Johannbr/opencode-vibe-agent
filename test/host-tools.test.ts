@@ -86,6 +86,15 @@ const DELEGATE_TURN = [
   { text: "delegated" },
 ]
 
+/** One model call before a park and one after it, so a turn's usage has two halves. */
+const USED = [
+  { usage: { promptTokens: 1_000, completionTokens: 50, used: 1_050 } },
+  { call: { id: "c1", tool: BRIDGED, input: SUBAGENT_INPUT } },
+  { permission: { id: "c1" } },
+  { mcpCall: { tool: "subagent", input: SUBAGENT_INPUT } },
+  { usage: { promptTokens: 3_000, completionTokens: 80, used: 2_030 } },
+]
+
 /**
  * The script preamble of a park that outlives its own request: announce the bridged call,
  * admit it, then make the call without awaiting it — Vibe's own bridged call blocks its
@@ -878,16 +887,7 @@ describe("a parked bridged call", () => {
     const h = harness(
       {
         usages: [{ inputTokens: 3_000, outputTokens: 80 }],
-        turns: [
-          [
-            { usage: { promptTokens: 1_000, completionTokens: 50, used: 1_050 } },
-            { call: { id: "c1", tool: BRIDGED, input: SUBAGENT_INPUT } },
-            { permission: { id: "c1" } },
-            { mcpCall: { tool: "subagent", input: SUBAGENT_INPUT } },
-            { usage: { promptTokens: 3_000, completionTokens: 80, used: 2_030 } },
-            { text: "delegated" },
-          ],
-        ],
+        turns: [[...USED, { text: "delegated" }]],
       },
       { hostTools: ["subagent"] },
     )
@@ -2462,6 +2462,21 @@ describe("the hybrid park", () => {
     { text: "after" },
   ]
 
+  /**
+   * Three calls in one turn: the first is answered by a continuation, the second is declined,
+   * and the third arrives once the stream it would have been injected into is closed.
+   */
+  const CASCADE = [
+    { call: { id: "c1", tool: BRIDGED, input: SUBAGENT_INPUT } },
+    { permission: { id: "c1" } },
+    { mcpCall: { tool: "subagent", input: SUBAGENT_INPUT } },
+    { call: { id: "c2", tool: BRIDGED_TODO, input: TODO_INPUT } },
+    { permission: { id: "c2" } },
+    { mcpCall: { tool: "todowrite", input: TODO_INPUT } },
+    { call: { id: "c3", tool: BRIDGED_TODO, input: TODO_INPUT } },
+    { permission: { id: "c3" } },
+  ]
+
   /** These cases' session id, so the assertions below read as the host's own events. */
   const SESSION = "session-1"
 
@@ -2474,6 +2489,8 @@ describe("the hybrid park", () => {
     readonly cancelSettleMs?: number
     /** Makes the synthetic surface refuse, the way a session that is gone would. */
     readonly fail?: string
+    /** Leaves the session without a synthetic surface, as a host that offers none does. */
+    readonly bare?: boolean
   }
 
   /** A hybrid session whose first bridged call is already parked. */
@@ -2488,7 +2505,7 @@ describe("the hybrid park", () => {
     const h = harness(rig.script, {
       hostTools: rig.tools ?? ["subagent"],
       toolMode: "opencode",
-      synthetic: synthetic.synthetic,
+      ...(rig.bare === true ? undefined : { synthetic: synthetic.synthetic }),
       backgroundAfterMs: rig.bound ?? 5_000,
       // Only the case that measures a fence names a settle bound; the rest take the default.
       ...(rig.cancelSettleMs === undefined ? undefined : { cancelSettleMs: rig.cancelSettleMs }),
@@ -2514,6 +2531,23 @@ describe("the hybrid park", () => {
   async function backgrounded(h: Harness, turn1: LiveTurn): Promise<void> {
     await waitFor(() => (h.entries("mcp-result").length > 0 ? true : undefined))
     await turn1.done
+  }
+
+  /** The continuation that answers the first park: driven, because it ends at the next one. */
+  function answers(h: Harness, value: string): LiveTurn {
+    return h.driveLive({
+      prompt: continuation("delegate this", "host-1", { type: "text", value }),
+      tools: PASSED,
+    })
+  }
+
+  /** The user stops the session on a call OpenCode is still running: no ask was answered. */
+  function stopped(h: Harness, toolCallId: string): void {
+    h.sessions.toolSettled({
+      sessionID: SESSION,
+      toolCallId,
+      error: { type: "aborted", message: "Tool execution interrupted" },
+    })
   }
 
   /** The sentence Vibe is given at the bound, verbatim: it is what the model acts on. */
@@ -2647,33 +2681,14 @@ describe("the hybrid park", () => {
 
   test("three calls, one approved and two declined: only the first ran, and the turn continues", async () => {
     const { h, synthetic, turn1 } = await hybrid({
-      script: {
-        turns: [
-          [
-            { call: { id: "c1", tool: BRIDGED, input: SUBAGENT_INPUT } },
-            { permission: { id: "c1" } },
-            { mcpCall: { tool: "subagent", input: SUBAGENT_INPUT } },
-            { call: { id: "c2", tool: BRIDGED_TODO, input: TODO_INPUT } },
-            { permission: { id: "c2" } },
-            { mcpCall: { tool: "todowrite", input: TODO_INPUT } },
-            { call: { id: "c3", tool: BRIDGED_TODO, input: TODO_INPUT } },
-            { permission: { id: "c3" } },
-            { mcpCall: { tool: "todowrite", input: TODO_INPUT } },
-            { text: "sum" },
-          ],
-        ],
-      },
+      script: { turns: [[...CASCADE, { mcpCall: { tool: "todowrite", input: TODO_INPUT } }, { text: "sum" }]] },
       tools: ["subagent", "todowrite"],
       passed: [...PASSED],
     })
     try {
       expect(await parked(turn1)).toBe("host-1")
-      // A is approved: its result arrives in the continuation, which ends at B's park. It is
-      // driven, not awaited: the request stays in flight until Vibe's whole turn ends.
-      const second = h.driveLive({
-        prompt: continuation("delegate this", "host-1", { type: "text", value: "A" }),
-        tools: [...PASSED],
-      })
+      // A is approved: its result arrives in the continuation, which ends at B's park.
+      const second = answers(h, "A")
       expect(await waitFor(() => toolCalls(second.parts)[0])).toMatchObject({ toolCallId: "host-2" })
       expect(mcpResult(h).content).toEqual([{ type: "text", text: "A" }])
       expect(finish(second.parts)?.finishReason.unified).toBe("tool-calls")
@@ -2742,11 +2757,7 @@ describe("the hybrid park", () => {
     try {
       await backgrounded(h, turn1)
       // The user stopped the session: no ask was answered, so no decline was recorded.
-      h.sessions.toolSettled({
-        sessionID: SESSION,
-        toolCallId,
-        error: { type: "aborted", message: "Tool execution interrupted" },
-      })
+      stopped(h, toolCallId)
       const [posted] = await waitFor(() => (synthetic.calls.length > 0 ? synthetic.calls : undefined))
       expect(posted).toEqual({
         sessionID: SESSION,
@@ -2767,11 +2778,7 @@ describe("the hybrid park", () => {
     const { h, turn1, toolCallId } = await hybrid({ script: { turns: [SLOW] }, cancelSettleMs: 300 })
     try {
       // No `permission.replied` rejection: this is the stop, not a decline.
-      h.sessions.toolSettled({
-        sessionID: SESSION,
-        toolCallId,
-        error: { type: "aborted", message: "Tool execution interrupted" },
-      })
+      stopped(h, toolCallId)
       expect(await abandonedWith(h, "stopped in OpenCode")).toContain("abandoned")
       expect(h.events.some((event) => event.event === "turn.fenced")).toBe(true)
       await turn1.done
@@ -2805,16 +2812,15 @@ describe("the hybrid park", () => {
       script: { turns: [STEPS] },
       tools: ["subagent", "todowrite"],
       passed: [...PASSED],
-      bound: 1_000,
+      bound: 1_500,
       fail: "the session is gone",
     })
     try {
       await declined(h, toolCallId)
       // The carrier that would have woken the session could not be posted, so the call Vibe
-      // sends next is never injected and its own clock runs out.
-      const unstarted =
-        "vibe-agent: the bridged call todowrite (host-2) was not started: OpenCode did not resume the session " +
-        "within 1 s. Nothing ran."
+      // sends next is never injected and its own clock runs out. The bound is said as it is:
+      // a second and a half is not two seconds.
+      const unstarted = "vibe-agent: the bridged call todowrite (host-2) was not started within 1.5 s; nothing ran."
       const refused = await waitFor(() => (h.entries("mcp-result").length > 1 ? mcpResult(h, 1) : undefined))
       expect(refused.isError).toBe(true)
       expect(refused.content[0]!.text).toBe(unstarted)
@@ -2841,5 +2847,187 @@ describe("the hybrid park", () => {
           "not reach Vibe. Vibe's output after that call was not shown.",
       },
     ])
+  })
+
+  test("a success that overtakes its continuation keeps the call's clock, and its real result", async () => {
+    const { h, turn1, toolCallId } = await hybrid({
+      script: {
+        turns: [
+          SLOW,
+          [
+            { call: { id: "c2", tool: BRIDGED_TODO, input: TODO_INPUT } },
+            { permission: { id: "c2" } },
+            { mcpCall: { tool: "todowrite", input: TODO_INPUT } },
+            { text: "second" },
+          ],
+        ],
+      },
+      tools: ["subagent", "todowrite"],
+      passed: [...PASSED],
+      bound: 100,
+    })
+    try {
+      // OpenCode finished the tool at once; only the request carrying its result is slow.
+      h.sessions.toolSettled({ sessionID: SESSION, toolCallId, content: [{ type: "text", text: "done" }] })
+      // Well past the bound: the clock that call was given must no longer answer for it.
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      const next = await h.settle({
+        prompt: continuation("delegate this", toolCallId, { type: "text", value: "done" }),
+      })
+      await turn1.done
+      expect(mcpResult(h).content).toEqual([{ type: "text", text: "done" }])
+      expect(h.entries("mcp-result")).toHaveLength(1)
+      expect(h.entries("park.background")).toHaveLength(0)
+      expect(text(next.parts)).toContain("after")
+      expect(h.sessions.parkCount).toBe(0)
+      // Nothing stayed behind to answer the next one with a refusal: it parks instead.
+      const turn2 = h.driveLive({ prompt: userPrompt("again"), tools: [...PASSED] })
+      expect(await parked(turn2)).toBe("host-2")
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  test("a continuation that overtakes the success event still wakes once", async () => {
+    const { h, synthetic, turn1, toolCallId } = await hybrid({
+      script: { turns: [SLOW] },
+      bound: 100,
+    })
+    try {
+      await backgrounded(h, turn1)
+      // The request carrying the result reaches the plugin before the host's event does.
+      const early = await h.settle({
+        prompt: continuation("delegate this", toolCallId, { type: "text", value: "early" }),
+      })
+      expect(finish(early.parts)?.finishReason.unified).toBe("stop")
+      h.sessions.toolSettled({ sessionID: SESSION, toolCallId, content: [{ type: "text", text: "early" }] })
+      const [posted] = await waitFor(() => (synthetic.calls.length > 0 ? synthetic.calls : undefined))
+      expect(posted?.text).toBe(backgroundResult("completed", toolCallId, "early"))
+      // One call, one wake, whichever order the two arrived in.
+      expect(synthetic.calls).toHaveLength(1)
+      expect(h.sessions.parkCount).toBe(0)
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  test("what the detached turn still used rides the request that replays it", async () => {
+    const { h, turn1 } = await hybrid({
+      script: { usages: [{ inputTokens: 3_000, outputTokens: 80 }], turns: [[...USED, { text: "after" }]] },
+      bound: 100,
+    })
+    try {
+      await backgrounded(h, turn1)
+      const next = await h.settle({
+        prompt: continuation("delegate this", "host-1", { type: "text", value: "slow" }),
+      })
+      // The request that replays the turn's tail reports what that tail measured.
+      expect(finish(next.parts)!.usage.inputTokens.total).toBe(2_000)
+      expect(finish(next.parts)!.usage.outputTokens.total).toBe(30)
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  test("a native call settling after detachment injects nothing into the closed stream", async () => {
+    const { h, synthetic, turn1 } = await hybrid({
+      script: {
+        turns: [
+          [
+            ...CASCADE,
+            // Vibe does not wait for this one: it belongs to a stream that is already closed.
+            { mcpCallAsync: { tool: "todowrite", input: TODO_INPUT } },
+            // Held until C is known to be waiting there, so the native call settles after
+            // the stream that could have injected it ended, never before.
+            { gate: "held" },
+            { call: { id: "n1", tool: "read_file", input: { filePath: "a" } } },
+            { update: { id: "n1", status: "completed", text: "ok" } },
+            { text: "sum" },
+          ],
+        ],
+      },
+      tools: ["subagent", "todowrite"],
+      passed: [...PASSED],
+    })
+    try {
+      // A is answered, which injects B and closes this stream again. B is declined, and C
+      // arrives with no stream left: it waits for the request that attaches next.
+      await parked(turn1)
+      const second = answers(h, "A")
+      expect(await waitFor(() => toolCalls(second.parts)[0])).toMatchObject({ toolCallId: "host-2" })
+      await declined(h, "host-2", "todowrite")
+      await waitFor(() =>
+        h.events.find((event) => event.event === "park.waiting" && event.data?.toolCallId === "host-3"),
+      )
+      // The turn runs to its end with the native call settled: nothing may be injected into
+      // the closed stream, so C is still waiting when the next request arrives.
+      h.open("held")
+      await second.done
+      const notice = carrier("todowrite", "host-2")
+      expect(synthetic.calls[0]?.text).toBe(notice)
+      const third = await h.settle({ prompt: conversation("delegate this", notice) })
+      expect(toolCalls(third.parts).filter((part) => part.toolCallId.startsWith("host-"))).toEqual([])
+      expect(finish(third.parts)?.finishReason.unified).toBe("stop")
+      expect(h.sessions.parkCount).toBe(0)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  test("a deleted session loses its background call with one warning naming it", async () => {
+    const { h, turn1 } = await hybrid({ script: { turns: [SLOW] }, bound: 100 })
+    try {
+      await backgrounded(h, turn1)
+      await h.sessions.stop(SESSION, "deleted")
+      expect(h.notified.filter((entry) => entry.level === "warning").map((entry) => entry.message)).toEqual([
+        "vibe-agent: the session stopped while subagent (host-1) was still running in OpenCode; its result will " +
+          "not reach Vibe.",
+      ])
+      expect(h.sessions.parkCount).toBe(0)
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  test("a stop on a backgrounded call while the turn is still live fences it", async () => {
+    const { h, synthetic, turn1, toolCallId } = await hybrid({
+      script: { turns: [[...SLOW.slice(0, 3), { gate: "hold" }]] },
+      bound: 100,
+      cancelSettleMs: 300,
+    })
+    try {
+      await waitFor(() => (h.entries("mcp-result").length > 0 ? true : undefined))
+      // No `permission.replied` rejection: this is the user stopping the session.
+      stopped(h, toolCallId)
+      const [posted] = await waitFor(() => (synthetic.calls.length > 0 ? synthetic.calls : undefined))
+      expect(posted?.resume).toBe(false)
+      // The turn is still running behind the closed stream, so the stop must end it visibly.
+      await waitFor(() => (h.events.some((event) => event.event === "turn.fenced") ? true : undefined))
+      h.open("hold")
+      await turn1.done
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  test("a wake with no synthetic surface is an error the user sees", async () => {
+    const { h, turn1, toolCallId } = await hybrid({ script: { turns: [SLOW] }, bound: 100, bare: true })
+    try {
+      await backgrounded(h, turn1)
+      h.sessions.toolSettled({ sessionID: SESSION, toolCallId, content: [{ type: "text", text: "late" }] })
+      const errors = await waitFor(() =>
+        h.notified.some((entry) => entry.level === "error") ? h.notified : undefined,
+      )
+      const error = errors.find((entry) => entry.level === "error")
+      expect(error).toEqual({
+        level: "error",
+        message:
+          "vibe-agent: the result of the bridged call subagent (host-1) could not be posted to OpenCode (the " +
+          "plugin was given no synthetic surface), so Vibe will not see it. OpenCode's own tool call still shows it.",
+      })
+      expect(h.sessions.parkCount).toBe(0)
+    } finally {
+      await h.dispose()
+    }
   })
 })
