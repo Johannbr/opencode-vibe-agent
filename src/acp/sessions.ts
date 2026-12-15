@@ -462,7 +462,7 @@ interface SessionRow {
    */
   cost?: { readonly usd: number; readonly reading: number }
   /** The request in flight, until a replay proves its delivery and the row settles. */
-  inflight?: Seen & { wakes?: string[]; messages?: number }
+  inflight?: Seen & { wakes?: string[]; messages?: number; sentHash?: string }
 }
 
 /** One ACP call announced in the stream; the permission request carries only its id. */
@@ -507,7 +507,11 @@ interface Live {
   /** The journal coverage this accepted prompt leaves behind, when it is known. */
   covers?: number[]
   /** The marker this turn wrote, kept so an unsettled turn blocks the next one here too. */
-  marker?: { readonly inflight: Seen & { readonly wakes?: readonly string[] }; readonly prior?: Seen; readonly messages?: number }
+  marker?: {
+    readonly inflight: Seen & { readonly wakes?: readonly string[]; readonly sentHash?: string }
+    readonly prior?: Seen
+    readonly messages?: number
+  }
   /**
    * Where the entry stood before this turn's prompt left: the counts and the notification
    * ids the row had already committed. A request Vibe never admitted is put back here,
@@ -661,7 +665,7 @@ interface Entry {
    * the row predates that count.
    */
   unverified?: {
-    readonly inflight: Seen & { readonly wakes?: readonly string[]; readonly sent?: string }
+    readonly inflight: Seen & { readonly wakes?: readonly string[]; readonly sentHash?: string }
     readonly prior?: Seen
     readonly messages?: number
     /** Every wake id the row claims, committed plus in-flight. */
@@ -902,6 +906,14 @@ const CANNOT_RESUME =
   "plugin was not able to record that the request was accepted, so whether it ran is unknown. Nothing " +
   "was sent again: start a new OpenCode session and send the message there rather than replaying a " +
   "prompt that may already have taken effect."
+
+/**
+ * The hash an in-flight marker records of what it dispatched (§3.1). The text itself never
+ * enters the row: a marker is proof that a request left, not a copy of it.
+ */
+function textHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
+}
 
 function hash(keys: ReadonlyArray<string>): string {
   return createHash("sha256").update(JSON.stringify(keys)).digest("hex")
@@ -2773,14 +2785,23 @@ export class Sessions {
       // over, absent for a seed, and `messages` the accepted count it started from,
       // absent when the row predates that count. The marker's `wakes` are the
       // notification ids the request carried, so a proven recovery commits them.
-      const marker = record.inflight as { readonly messages?: unknown; readonly wakes?: unknown; readonly sent?: unknown }
+      const marker = record.inflight as { readonly messages?: unknown; readonly wakes?: unknown }
+      // A row written before the marker recorded a hash carries the prompt itself. It is
+      // hashed here and dropped, so no message text stays in memory, and every later write
+      // through `rowOf` leaves the row without it (§3.1). A row that carries both keeps the
+      // hash: the newer field is the one the newer version wrote.
+      const { sent: dispatched, sentHash: stored, ...kept } = record.inflight as Seen & {
+        readonly sent?: unknown
+        readonly sentHash?: unknown
+      }
+      const carried = typeof stored === "string" ? stored : typeof dispatched === "string" ? textHash(dispatched) : undefined
       const wakes = [...(isStringArray(record.wakes) ? record.wakes : []), ...(isStringArray(marker.wakes) ? marker.wakes : [])]
       entry.vibeSessionId = record.vibeSessionId
       entry.unverified = {
         // What the request dispatched is the only thing that proves it arrived when the
         // marker's own count cannot describe it — a checkpoint replaces the visible prefix
         // it opens with, so the messages it carried are not a slice of the new request.
-        inflight: typeof marker.sent === "string" ? { ...record.inflight, sent: marker.sent } : record.inflight,
+        inflight: carried === undefined ? kept : { ...kept, sentHash: carried },
         ...(isSeen(record.seen) ? { prior: record.seen } : undefined),
         ...(isCount(marker.messages) ? { messages: marker.messages } : undefined),
         ...(wakes.length > 0 ? { wakes } : undefined),
@@ -3018,9 +3039,20 @@ export class Sessions {
     const payload = prior === undefined ? undefined : users.slice(prior.count, inflight.count)
     // What the marker actually dispatched, when it recorded that. A checkpoint continues the
     // session without adding anything the new request shows — it replaces the visible prefix
-    // it opens with — so the messages between the two counts are empty and only the text the
-    // prompt carried can prove the arrival.
-    const expected = payload === undefined ? seeded : (inflight.sent ?? followUp(payload))
+    // it opens with — so the messages between the two counts are empty. A catch-up prefixes
+    // the payload with text no message holds. In both the payload alone cannot describe the
+    // prompt, which is why the marker keeps a hash of what it sent and the replay is compared
+    // against that hash — never text — whenever it has one.
+    //
+    // A seed's text is the transcript it opens with, so the replay proves it by ending with
+    // the seed's own tail. A row written before the hash existed has no proof but the payload,
+    // and a non-empty one is compared as it always was.
+    const proves = (last: string): boolean =>
+      payload === undefined
+        ? seeded !== undefined && seedEndsWith(last, seeded)
+        : inflight.sentHash !== undefined
+          ? textHash(last) === inflight.sentHash
+          : payload.length > 0 && last === followUp(payload)
     // What that payload added to the history, recomputed from the same prompt: a command
     // turn adds nothing (`start`, `commandPrompt`), every other one adds exactly one user
     // message.
@@ -3033,10 +3065,7 @@ export class Sessions {
     const proven =
       unverified.messages !== undefined &&
       (entry.replayed?.length ?? 0) === unverified.messages + adds &&
-      (command !== undefined ||
-        (last !== undefined &&
-          expected !== undefined &&
-          (prior === undefined ? seedEndsWith(last, expected) : last === expected)))
+      (command !== undefined || (last !== undefined && proves(last)))
     if (!proven) {
       throw new Refused(
         "vibe-agent: the saved Vibe session was reopened, but its replay does not contain the message the " +
@@ -3083,18 +3112,19 @@ export class Sessions {
    * lets the session continue (`confirm`). A settled turn overwrites it with the
    * delivered count in `persist`, and Vibe's first notification already did.
    */
-  private async mark(entry: Entry, delivering: Seen, wakes?: readonly string[], sent?: string): Promise<void> {
+  private async mark(entry: Entry, delivering: Seen, wakes?: readonly string[], sentHash?: string): Promise<void> {
     if (entry.vibeSessionId === undefined) return
     const key = STORAGE_SESSION + entry.sessionID
     // The count this request started from: recovery needs it to tell this request
     // apart from an earlier one that carried the same text. The notification ids
     // the request carries travel inside the marker, so a proven recovery commits
-    // exactly them (§3.9). `sent` is the prompt itself, recorded only when the request
-    // adds a journal entry: it is what proves the arrival when the two counts cannot.
-    const inflight: Seen & { wakes?: string[]; messages?: number; sent?: string } = { ...delivering }
+    // exactly them (§3.9). `sentHash` stands for the prompt, recorded only when the
+    // request adds a journal entry: it is what proves the arrival when the two counts
+    // cannot, and it is a hash because a row holds no message text.
+    const inflight: Seen & { wakes?: string[]; messages?: number; sentHash?: string } = { ...delivering }
     if (wakes !== undefined && wakes.length > 0) inflight.wakes = [...wakes]
     if (entry.messages !== undefined) inflight.messages = entry.messages
-    if (sent !== undefined) inflight.sent = sent
+    if (sentHash !== undefined) inflight.sentHash = sentHash
     const row = this.rowOf(entry, entry.vibeSessionId, entry.seen, entry.messages)
     row.inflight = inflight
     try {
@@ -3374,13 +3404,16 @@ export class Sessions {
               : [...entry.covers, added]
       // The in-flight marker exactly as `mark` writes it into the row, so the in-memory
       // reading and the durable one agree. `pending` is not part of it: that set lives in
-      // `pendingWakes`, and `mark` writes the row's copy from there.
+      // `pendingWakes`, and `mark` writes the row's copy from there. What stands for the
+      // prompt is its hash (§3.1), and only when the prompt adds a journal entry a replay
+      // could end with.
+      const sentHash = adds === 0 ? undefined : textHash(text)
       live.marker = {
         inflight: {
           ...delivering,
           ...(live.wakes === undefined || live.wakes.length === 0 ? undefined : { wakes: [...live.wakes] }),
           ...(entry.messages === undefined ? undefined : { messages: entry.messages }),
-          ...(adds === 0 ? undefined : { sent: text }),
+          ...(sentHash === undefined ? undefined : { sentHash }),
         },
         ...(entry.seen === undefined ? undefined : { prior: entry.seen }),
         ...(entry.messages === undefined ? undefined : { messages: entry.messages }),
@@ -3389,7 +3422,7 @@ export class Sessions {
       // only this one carries the ids the row had already committed, which a request Vibe
       // never admitted has to give back (§3.1).
       live.prior = { seen: entry.seen, messages: entry.messages, covers: entry.covers, wakes: entry.wakes }
-      await this.mark(entry, delivering, live.wakes, adds === 0 ? undefined : text)
+      await this.mark(entry, delivering, live.wakes, sentHash)
       try {
         // The mark is the last wait before the prompt, and a cancel can land inside
         // it: nothing is sent then, so the marker must not claim a request was

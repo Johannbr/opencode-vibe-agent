@@ -134,7 +134,8 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   provider produced that this Vibe session already received, §3.4; `journal` = one `{ id, covers }` per Vibe journal
   entry, the id the last replay named it by and how many OpenCode user messages it carries, §3.4 — ids and counts only,
   never message text).
-  `inflight` is written **before** a prompt is sent, carrying the `messages` count it starts from, and is replaced by
+  `inflight` is written **before** a prompt is sent, carrying the `messages` count it starts from and, when the prompt
+  adds a journal entry, the hash of the text it dispatches, and is replaced by
   the new `seen` and `messages` as soon as Vibe's first notification that can only follow an accepted prompt arrives:
   Vibe journals the user message before it runs anything (it echoes it as a `user_message_chunk` only to its VS Code
   client), and its first update of the turn follows that journal entry, so a turn cut off
@@ -149,8 +150,14 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   the marker describes **and** holds one user message more than the marker started from — the count is what tells a
   repeated message apart from the request that never arrived. A command prompt's marker is proven by that count alone:
   the runtime answers a command from its own handler and journals no user message for it, so the replay holds exactly
-  what the marker started from (§3.2). Then the counts catch up and the turn continues on that session with only the
-  messages it adds. A replay that does not prove it keeps the safe refusal with an explanation,
+  what the marker started from (§3.2). A marker that recorded the text it dispatched is proven by comparing its hash
+  with the replayed last message: a checkpoint replaces the visible prefix the host no longer shows, so the messages
+  between the two counts are empty, and a catch-up prefixes the payload with text no message holds, so in both the
+  payload alone cannot describe the prompt. That hash is the proof whenever the row has one, and a non-empty payload is
+  recomputed as before only on a row written before the hash existed. The marker keeps the hash, never the text — a
+  row holds no message text — and a row that still carries the prompt is hashed when read and dropped by the next
+  write. Then the counts catch up and the turn continues on that session with only the messages
+  it adds. A replay that does not prove it keeps the safe refusal with an explanation,
   because a compacted or trimmed replay lacks what would show the arrival, absence is not proof of non-delivery, and a
   row written before the count was kept cannot be settled at all. Nothing is resent and no marker is cleared without
   that evidence, and a recovery that cannot be recorded refuses the request instead of running on a count storage never
