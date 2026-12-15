@@ -3639,8 +3639,10 @@ export class Sessions {
       if (child !== undefined && entry.child === child) entry.baseline = carryCounters(cumulative, advanced)
       // The finish is emitted from the state the turn ended in: a fence that raced
       // the closing path still reports a normal stop, never `other`, which OpenCode
-      // reads as an unknown finish reason and reports as a provider failure.
-      if (live.fenced.value) this.stopped(live, "cancelled", usage)
+      // reads as an unknown finish reason and reports as a provider failure. A fence
+      // this plugin had to make over its own violation is that failure, so it says so.
+      if (live.violation !== undefined) this.stopped(live, "failed", usage)
+      else if (live.fenced.value) this.stopped(live, "cancelled", usage)
       else if (failure !== undefined || stored !== undefined) this.stopped(live, "failed", usage)
       else if (response !== undefined) this.finish(live, usage, response)
       failure ??= stored

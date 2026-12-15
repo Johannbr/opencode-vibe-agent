@@ -1790,6 +1790,15 @@ describe("a native Vibe call in the opencode tool mode", () => {
   /** What reached a surface: the info a bridge leaves in the trace is not one (§3.11). */
   const toasts = (h: Harness) => h.notified.filter((entry) => entry.level !== "info")
 
+  /** A turn that owed an error: its part lands first, and the finish is the failure's. */
+  function endsFailed(settled: Settled): void {
+    const kinds = settled.parts.map((part) => part.type)
+    expect(kinds.indexOf("tool-result")).toBeLessThan(kinds.indexOf("finish"))
+    expect(parts(settled.parts, "finish").map((part) => part.finishReason)).toEqual([
+      { unified: "other", raw: "failed" },
+    ])
+  }
+
   /** A turn nothing judged: its own reply, a clean stop, and no surface or fence. */
   function endedClean(settled: Settled, h: Harness, said: string): void {
     expect(settled.error).toBeUndefined()
@@ -1863,7 +1872,9 @@ describe("a native Vibe call in the opencode tool mode", () => {
       { type: "tool-result", toolCallId: "n1", toolName: "write_file", result: message, isError: true },
     ])
     expect(text(settled.parts)).toBe("")
-    expect(finish(settled.parts)?.finishReason).toEqual({ unified: "stop", raw: "cancelled" })
+    // A fenced turn the plugin stopped ends as a failed one does, not as a cancel: no stop
+    // reads as the answer.
+    endsFailed(settled)
     // The fence is what stopped it. Its `session/cancel` is sent, but the job still holds
     // the bridge, so the fence retires the child before the fake could log it.
     expect(fences(h)).toHaveLength(1)
@@ -1909,11 +1920,8 @@ describe("a native Vibe call in the opencode tool mode", () => {
       { type: "tool-result", toolCallId: "n1", toolName: "bash", result: message, isError: true },
     ])
     expect(text(settled.parts)).toBe("done")
-    // The part lands before the finish, and that finish is a failure's: a clean stop would
-    // read as the answer, with the error arriving behind it.
-    const kinds = settled.parts.map((part) => part.type)
-    expect(kinds.indexOf("tool-result")).toBeLessThan(kinds.indexOf("finish"))
-    expect(parts(settled.parts, "finish").map((part) => part.finishReason)).toEqual([{ unified: "other", raw: "failed" }])
+    // A clean stop would read as the answer, with the error arriving behind it.
+    endsFailed(settled)
     // The turn had already answered, so there was nothing left to stop.
     expect(fences(h)).toEqual([])
     await h.dispose()
