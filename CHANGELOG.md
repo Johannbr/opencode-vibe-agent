@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] — 2026-12-16
+
+### Changed
+
+- **Vibe's own tools are off by default.** The new `toolMode` option defaults to `"opencode"`: every tool a turn calls
+  is one of OpenCode's, bridged into Vibe's loop as an `mcp_opencode_host.*` tool, so OpenCode's renderers, permission
+  rules, question dock, background jobs and subagents apply to what the model does. Vibe's own tools stay registered and
+  are denied per call; a native call that runs anyway stops the turn. **An install with no `toolMode` switches on
+  upgrade**; `"toolMode": "vibe"` (the plugin option, or the key in `vibe-agent.json`) restores the 0.4.6 tool set.
+- **`"opencode"` mode isolates the session from your Vibe home.** Six environment levers on the `vibe-acp` child switch
+  off Vibe's own tools, skills, subagents, background processes and connectors, and its catalogue filter keeps only the
+  bridge. The MCP servers, connectors and skills you configured in Vibe's own home do not load in this mode, and the
+  session's tools are the ones OpenCode passed that request. `VIBE_ENABLE_MCP` is never set to `false`, because it would
+  remove the bridge the mode serves every tool through.
+- **`"vibe"` mode bridges `glob` and `list`.** Vibe has no equivalent for either, so with `hostTools` at its default both
+  are advertised. Nothing else about that mode's tool set changed.
+
+### Added
+
+- **`toolMode` option and settings key.** `"opencode"` or `"vibe"`, read from either place, with the file winning. One
+  `vibe-acp` child serves one mode, and there is no fallback: a mode that cannot serve a turn refuses it, naming the
+  cause (`hostTools` off, no JavaScript runtime for the bridge, or a bridge that never said hello after `session/new`)
+  and the other mode.
+- **A 45 s answer instead of a lost turn.** Vibe abandons a bridged MCP call 60.08 s after it starts, measured, and the
+  turn does not survive that. In `"opencode"` mode a call with no result 45 s in is answered as still running in
+  OpenCode, and its real result arrives later as one `<background-result kind="tool" id="host-N" …>` wake. An ask is
+  OpenCode's own, per call: a decline returns `rejected by the user` and Vibe's turn continues, and a call the user
+  stops leaves a `cancelled` result for the next prompt. Each bridged call costs one OpenCode request.
+- **Every synthetic background result wakes the session, in both modes.** A shell command OpenCode moved to the
+  background, a subagent, a code-mode job, a generated image or video all reach Vibe as the `<background-result …>`
+  message they are, where 0.4.6 delivered only a subagent's.
+
 ## [0.4.6] — 2026-12-15
 
 ### Fixed
