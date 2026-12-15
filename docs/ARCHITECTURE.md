@@ -134,7 +134,8 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   provider produced that this Vibe session already received, §3.4; `journal` = one `{ id, covers }` per Vibe journal
   entry, the id the last replay named it by and how many OpenCode user messages it carries, §3.4 — ids and counts only,
   never message text).
-  `inflight` is written **before** a prompt is sent, carrying the `messages` count it starts from, and is replaced by
+  `inflight` is written **before** a prompt is sent, carrying the `messages` count it starts from and, when the prompt
+  adds a journal entry, the hash of the text it dispatches, and is replaced by
   the new `seen` and `messages` as soon as Vibe's first notification that can only follow an accepted prompt arrives:
   Vibe journals the user message before it runs anything (it echoes it as a `user_message_chunk` only to its VS Code
   client), and its first update of the turn follows that journal entry, so a turn cut off
@@ -149,8 +150,14 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   the marker describes **and** holds one user message more than the marker started from — the count is what tells a
   repeated message apart from the request that never arrived. A command prompt's marker is proven by that count alone:
   the runtime answers a command from its own handler and journals no user message for it, so the replay holds exactly
-  what the marker started from (§3.2). Then the counts catch up and the turn continues on that session with only the
-  messages it adds. A replay that does not prove it keeps the safe refusal with an explanation,
+  what the marker started from (§3.2). A marker that recorded the text it dispatched is proven by comparing its hash
+  with the replayed last message: a checkpoint replaces the visible prefix the host no longer shows, so the messages
+  between the two counts are empty, and a catch-up prefixes the payload with text no message holds, so in both the
+  payload alone cannot describe the prompt. That hash is the proof whenever the row has one, and a non-empty payload is
+  recomputed as before only on a row written before the hash existed. The marker keeps the hash, never the text — a
+  row holds no message text — and a row that still carries the prompt is hashed when read and dropped by the next
+  write. Then the counts catch up and the turn continues on that session with only the messages
+  it adds. A replay that does not prove it keeps the safe refusal with an explanation,
   because a compacted or trimmed replay lacks what would show the arrival, absence is not proof of non-delivery, and a
   row written before the count was kept cannot be settled at all. Nothing is resent and no marker is cleared without
   that evidence, and a recovery that cannot be recorded refuses the request instead of running on a count storage never
@@ -966,19 +973,23 @@ that reaches Vibe normally. A continuation that also carries a user message the 
 resolves the park and then sends that message to Vibe within the same request, once the running turn has settled. A request
 whose last message answers a host call that is no longer parked is a late result:
 it is discarded with an `abandoned` finish and never replayed. A park leaves the registry the moment its continuation
-resolves it or it is abandoned, so the registry holds only injected parks and never grows without bound. One park may be
-outstanding per turn: a second bridged call while one is still parked is refused with an `isError` result, because
-a second host-call would be emitted after the first finish, a stream shape the host is not promised to consume; once the
-first park resolves, a later call in the same turn is parked and served normally.
+resolves it or it is abandoned, so the registry holds only live parks — waiting or injected — and never grows without
+bound. One park may be outstanding per turn: a second bridged call while one is still waiting or parked is refused with
+an `isError` result, because a second host-call would be emitted after the first finish, a stream shape the host is not
+promised to consume; once the first park resolves, a later call in the same turn is parked and served normally.
 
 The provider stream that carried the injection ends at the park: the request's stream is closed at the injected
 `finish` whose reason is `tool-calls`, and the turn keeps running detached inside `session/prompt` instead of holding
-that stream open. Holding it open deadlocks, because the host ends the step only when the stream closes, the stream
-waits on the ACP turn, the turn waits on the MCP call, and that call waits on a continuation the closed step has not
-been asked for yet. Events the detached turn emits between the hand-off and the continuation are dropped; the
-continuation request's stream becomes the sink. What the turn had already used travels with the parked `finish`, and the
-turn's real finish on the continuation carries only what ran after the park (§3.6), so each request's stream is well
-formed on its own. With no continuation the park is bounded by the abandonment paths below, never by another timer.
+that stream open. A park first waits for every native call the step has already announced but not settled: a
+provider-executed call whose result never reached the stream that announced it is a step the host refuses, and that
+result would arrive in a later step for a call that step never saw. The wait ends the moment the last such call reaches
+its terminal update, and an interrupt during it abandons the park without a host call. Holding the stream open beyond
+that wait deadlocks, because the host ends the step only when the stream closes, the stream waits on the ACP turn, the
+turn waits on the MCP call, and that call waits on a continuation the closed step has not been asked for yet. Events
+the detached turn emits between the hand-off and the continuation are dropped; the continuation request's stream
+becomes the sink. What the turn had already used travels with the parked `finish`, and the turn's real finish on the
+continuation carries only what ran after the park (§3.6), so each request's stream is well formed on its own. With no
+continuation the park is bounded by the abandonment paths below, never by another timer.
 
 A policy `ask` cannot approve a bridged tool. The ask is raised while the host executes the call a park injected, on
 the step whose stream the plugin closed at the park, and the parked `tools/call` carries Vibe's fixed 60 s bound as

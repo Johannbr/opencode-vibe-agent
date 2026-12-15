@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.6] — 2026-12-15
+
+### Fixed
+
+- **A uv-installed Vibe is no longer reported as missing `cryptography.exceptions`.** The health probe resolved the
+  interpreter named by `vibe-acp`'s shebang to its real path; in a uv tool environment that is the base interpreter,
+  which does not read the venv's `pyvenv.cfg` and cannot see the tool's site-packages, so the probe failed on a healthy
+  install and raised the reinstall notice. The probe now runs the interpreter exactly as the shebang names it —
+  canonicalising only to validate it — so a healthy venv passes and one that really lacks the module still gets the
+  notice. The Windows uv trampoline keeps using its embedded shebang.
+- **A parked bridged call no longer ends the step before a parallel native call's result.** When one Vibe step called
+  a native tool and a bridged host tool at once, the park injected the host call and finished the stream while the
+  native call was still running. OpenCode settled that step without the result its provider-executed call promised
+  (`Provider did not return a tool result`), and the result then arrived in the next step for a call it had never
+  announced (`Tool result before call`). A park now waits for every native call the step already announced, emits
+  their results in that same step, and ends only after the last one settles; an interrupt during the wait abandons the
+  park without a host call, and a second park is still refused.
+- **The in-flight marker keeps a hash of the text it dispatched, never the text.** A seed wrote the whole transcript
+  into the session row before its prompt left, and an ordinary turn wrote its own message text, so the row carried
+  message text the storage contract says it never holds and each prompt paid for a large write. The marker now stores
+  `sentHash`, and recovery compares the replayed message against it whenever it is present — which is what proves a
+  checkpoint, or a catch-up prompt whose prefix no message reproduces. Rows written by 0.4.5 with the text are hashed
+  when read and lose the text on the next write.
+
+### Thanks
+
+@JeromeL-d474l7157 for the uv-install report and the reproduction behind the interpreter fix.
+
 ## [0.4.5] — 2026-12-15
 
 ### Added
