@@ -434,36 +434,69 @@ export const VIBE_IDENTITY =
  *
  * Two modes, two notes. `"vibe"` mode's tools are Vibe's, and the note says where to reach
  * OpenCode's, one description at a time. `"opencode"` mode keeps Vibe's own tools registered but
- * denied, so its note names the bridged tools that are the only ones a turn can use, and says the
- * two things a model cannot guess: a background result arrives as a message, never inside the
- * turn, and a long command is `shell` with a `timeout` under 45000 ms, because OpenCode moves it
- * to the background once that timeout expires (the spike, Q6, used 5000). The names are the exact
- * ones the bridge advertises, because a deferred tool the model does not already know is one it
- * has no way to call.
+ * denied, so its note names the bridged tools that are the only ones a turn can use, maps each
+ * Vibe builtin a model is likely to reach for to the bridged tool that replaces it, and says
+ * the one thing a model cannot guess: a background result arrives as a message, never inside
+ * the turn. The names are the exact ones the bridge advertises, because a deferred tool the
+ * model does not already know is one it has no way to call.
  *
  * The prefix is derived from the server name, so a renamed bridge cannot leave the note
  * naming tools that do not exist.
  */
 export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: string): string {
   const prefix = BRIDGE_PREFIX
-  const shell =
-    tools.includes("shell") && mode === "opencode"
-      ? ` For a long command call ${prefix}.shell with a \`timeout\` below 45000 ms — 5000 is a good default — ` +
-        "because OpenCode moves the command to the background when that timeout expires."
-      : ""
-  const subject =
+  const head =
     mode === "vibe"
       ? `This block's tools and skills are OpenCode's: reach them through your ${prefix} tools, and read a bridged ` +
         "tool's description before its first call."
-      : tools.length === 0
-        ? `This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it.`
-        : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
-          `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}. Vibe's own tools are off in this session, and ` +
-          "a call to one is denied."
-  const head =
-    mode === "vibe" ? subject : `${subject} Never sleep or poll.${shell} End the turn: the result arrives as a message.`
+      : opencodeHead(prefix, tools)
   if (skill === undefined) return head
   return `${head} Load a listed skill with ${prefix}.skill; read ${skill} before delegating, asking, or tracking todos.`
+}
+
+/**
+ * The bridged tool, and the Vibe builtins it replaces, in the order the note lists them. `shell`
+ * covers all three of Vibe's command tools; `process.*` stays unmapped because no bridged tool
+ * replaces it. Only an entry whose tool the request carried is named: a mapping to a tool this
+ * session lacks is one more name the model cannot call.
+ */
+const BUILTIN_EQUIVALENTS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["shell", ["bash", "git_bash", "powershell"]],
+  ["read", ["read_file"]],
+  ["write", ["write_file"]],
+  ["edit", ["edit"]],
+  ["grep", ["grep"]],
+  ["skill", ["skill"]],
+  ["webfetch", ["web_fetch"]],
+  ["websearch", ["web_search"]],
+  ["todowrite", ["todo"]],
+  ["subagent", ["task"]],
+  ["question", ["ask_user_question"]],
+]
+
+/** One mapping's builtin list as prose: `` `a` ``, `` `a` or `b` ``, and so on. */
+function orList(names: readonly string[]): string {
+  const quoted = names.map((name) => `\`${name}\``)
+  return quoted.length < 2
+    ? quoted.join("")
+    : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`
+}
+
+/** `"opencode"` mode's paragraph: the bridged names, what each replaces, and the background rule. */
+function opencodeHead(prefix: string, tools: readonly string[]): string {
+  const subject =
+    tools.length === 0
+      ? `This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it.`
+      : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
+        `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.`
+  const offered = new Set(tools)
+  const map = BUILTIN_EQUIVALENTS.flatMap(([bridged, builtins]) =>
+    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for ${orList(builtins)}`] : [],
+  ).join(", ")
+  return (
+    `${subject} Vibe's own tools do not exist here; a call to one is denied.${map.length === 0 ? "" : ` Use ${map}.`} ` +
+    "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
+  )
 }
 
 /**

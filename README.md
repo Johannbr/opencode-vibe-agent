@@ -192,9 +192,10 @@ Vibe's terminal shortcuts do not apply, and its four commands reach it only as t
 bridge on, the note adds that the tools and skills that block names are OpenCode's, reached through these
 `mcp_opencode_host` tools; in `"vibe"` mode it says to read a bridged tool's description before its first call, since
 a tool Vibe also has natively says there when to prefer it, while in `"opencode"` mode it names every bridged tool the
-session has — or says the request carried none — states that Vibe's own tools are off and a call to one is denied, and
-adds that a long command is `shell` with a `timeout` under 45000 ms, because OpenCode moves the command to the
-background when that timeout expires; the bundled skill is named when this activation registered it.
+session has — or says the request carried none — states that Vibe's own tools do not exist there and a call to one is
+denied, names the bridged tool that replaces each Vibe builtin it can, and adds that a background result arrives as a
+message; the block's own skill catalogue names the bridged `skill` loader, and the bundled skill is named when this
+activation registered it.
 A request that passes no `subagent` leaves the session with no delegation tool at all, which is said once as
 `tools.no-delegation`.
 
@@ -276,9 +277,8 @@ The real result then arrives as a new turn carrying
 `<background-result kind="tool" id="host-N" state="completed" tool="<tool>">…</background-result>`, or one of the other
 states a call can end in: `error`, `rejected` for a decline, and `cancelled` for a call the user stopped.
 OpenCode runs one step at a time, so a second bridged call while one is still running there is refused with a sentence
-naming the call that holds the step; the model is told to end its turn and call again once that result arrives. A long
-command is `shell` with a `timeout` under 45000 ms for the same reason: OpenCode moves the command to the background
-when that timeout expires, and its result comes back the same way.
+naming the call that holds the step; the model is told to end its turn and call again once that result arrives. A
+command that outlasts OpenCode's own timeout is moved to the background there, and its result comes back the same way.
 
 OpenCode's own permission rules and dock are the only approval layer. A policy `ask` on a bridged tool is answered by
 the user while the call waits, and per call. A declined ask returns `rejected by the user` to Vibe, and its turn
