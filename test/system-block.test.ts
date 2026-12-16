@@ -31,6 +31,13 @@ function layered(first: string, second: string, ...texts: string[]): LanguageMod
   ]
 }
 
+/** What each `system.resent` note said, in order: the reason and whether a block was replaced. */
+function resent(h: Harness): unknown[] {
+  return h.events
+    .filter((entry) => entry.event === "system.resent")
+    .map((entry) => ({ reason: entry.data?.reason, replaces: entry.data?.replaces }))
+}
+
 /** One host tool, as `options.tools` carries it: only the name reaches the note. */
 function tool(name: string): LanguageModelV3FunctionTool {
   return { type: "function", name, description: `${name} tool`, inputSchema: { type: "object", properties: {} } }
@@ -115,25 +122,30 @@ describe("the system block after a session's first prompt", () => {
     await h.dispose()
   })
 
-  test("changed system content is sent again and says it replaces the earlier one", async () => {
-    const h = scripted()
-    await h.drive({ prompt: request(SYSTEM, "one") })
-    await h.drive({ prompt: request("You are the research subagent.", "one", "two") })
-    const sent = h.prompts()[1]!
-    expect(sent.startsWith(REOPENED)).toBe(true)
-    expect(sent).toContain("You are the research subagent.")
-    expect(sent).not.toContain(SYSTEM)
-    expect(sent.endsWith("<user>\ntwo\n</user>")).toBe(true)
-    // The block changed, not the history: the same child, the same Vibe session, and the
-    // delivered lineage still counts both messages.
-    expect(h.entries("start")).toHaveLength(1)
-    expect(stored(h)?.seen?.count).toBe(2)
-    // A change is the reason, and the session did receive the block it replaces.
-    expect(h.events.filter((entry) => entry.event === "system.resent")).toMatchObject([
-      { data: { reason: "changed", replaces: true } },
-    ])
-    await h.dispose()
-  })
+  test.each(["vibe", "opencode"] as const)(
+    "changed system content is sent again in %s mode and says it replaces the earlier one",
+    async (mode) => {
+      const h = harness(
+        { turns: [[{ text: "a" }], [{ text: "b" }]] },
+        mode === "vibe" ? {} : { hostTools: [], toolMode: mode },
+      )
+      await h.ready()
+      await h.drive({ prompt: request(SYSTEM, "one") })
+      await h.drive({ prompt: request("You are the research subagent.", "one", "two") })
+      const sent = h.prompts()[1]!
+      expect(sent.startsWith(REOPENED)).toBe(true)
+      expect(sent).toContain("You are the research subagent.")
+      expect(sent).not.toContain(SYSTEM)
+      expect(sent.endsWith("<user>\ntwo\n</user>")).toBe(true)
+      // The block changed, not the history: the same child, the same Vibe session, and the
+      // delivered lineage still counts both messages.
+      expect(h.entries("start")).toHaveLength(1)
+      expect(stored(h)?.seen?.count).toBe(2)
+      // A change is the reason, and the session did receive the block it replaces.
+      expect(resent(h)).toEqual([{ reason: "changed", replaces: true }])
+      await h.dispose()
+    },
+  )
 
   test("a refused turn does not consume the block, so the retry still carries it", async () => {
     const h = harness({
@@ -145,10 +157,13 @@ describe("the system block after a session's first prompt", () => {
     const changed = "You are the research subagent."
     const refused = await h.settle({ prompt: request(changed, "one", "two") })
     expect(String(refused.error)).toContain("the turn was refused")
+    // A turn Vibe refused sent nothing, so it has nothing to report either.
+    expect(resent(h)).toEqual([])
 
     // The session never received the new block, so the retry announces it again.
     await h.drive({ prompt: request(changed, "one", "two") })
     expect(h.prompts().at(-1)!.startsWith(REOPENED)).toBe(true)
+    expect(resent(h)).toEqual([{ reason: "changed", replaces: true }])
     await h.dispose()
   })
 

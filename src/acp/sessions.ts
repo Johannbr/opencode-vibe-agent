@@ -638,9 +638,15 @@ interface Live {
   /**
    * The `<opencode-system>` block this turn's prompt carried, and the compaction count it was
    * sent at (§3.2). Committed to the entry only when Vibe takes the prompt: a refused, fenced
-   * or unproven turn left the session nothing, so its block is sent again rather than assumed.
+   * or unproven turn left the session nothing, so its block is sent again rather than assumed —
+   * and `resent`, when the block was a re-send, is reported then too, so a turn that never ran
+   * logs nothing.
    */
-  system?: { readonly hash: string; readonly at: number }
+  system?: {
+    readonly hash: string
+    readonly at: number
+    readonly resent?: { readonly reason: "changed" | "compacted"; readonly replaces: boolean }
+  }
   /** The snapshot immediately before `usage`, so the final call's prompt is a delta. */
   before?: Counts
   /** Vibe's measurement of its newest model call (`usage_update.used`), if any. */
@@ -2139,8 +2145,9 @@ export class Sessions {
    * written only when the session did receive one. A seed carries its own block; a command
    * prompt cannot, because it has to open with its command; and a prompt that delivers no user
    * message is refused below — those leave the re-send to the next prompt that can carry it.
-   * No lineage key moves for any of it: a key is the user render alone (§3.4). The block is
-   * recorded on the turn, never here, so a prompt Vibe does not take sends it again.
+   * No lineage key moves for any of it: a key is the user render alone (§3.4). The block and the
+   * note it owes are recorded on the turn, never here, so a prompt Vibe does not take sends both
+   * again.
    */
   private systemText(
     entry: Entry,
@@ -2148,6 +2155,7 @@ export class Sessions {
     prompt: LanguageModelV3Prompt,
     plan: Plan,
     carried: ReadonlyArray<string>,
+    command: string | undefined,
   ): string {
     const sent = promptText(plan, carried)
     const note = this.seedNote(entry.sessionID)
@@ -2164,15 +2172,9 @@ export class Sessions {
       live.system = { hash, at }
       return sent
     }
-    if (commandPrompt(carried) !== undefined || sent.length === 0) return sent
+    if (command !== undefined || sent.length === 0) return sent
     if (!stale && entry.system === hash) return sent
-    live.system = { hash, at }
-    const replaces = entry.system !== undefined
-    this.note("system.resent", {
-      sessionID: entry.sessionID,
-      reason: stale ? "compacted" : "changed",
-      replaces,
-    })
+    live.system = { hash, at, resent: { reason: stale ? "compacted" : "changed", replaces: entry.system !== undefined } }
     return `${replacingBlock(block)}\n\n${sent}`
   }
 
@@ -3636,7 +3638,7 @@ export class Sessions {
       const command = plan.seedSession ? undefined : commandPrompt(carried)
       // The system content OpenCode applies on every request reaches Vibe again only when it
       // changed, or when a compaction may have dropped it (§3.2, §3.3).
-      const text = this.systemText(entry, live, input.prompt, plan, carried)
+      const text = this.systemText(entry, live, input.prompt, plan, carried, command)
       // The images of exactly the messages this prompt delivers, and only when the
       // runtime advertised that it takes them (ARCHITECTURE §3.2). It is the same
       // slice as the text above: a new session carries the images of the messages that
@@ -3796,6 +3798,9 @@ export class Sessions {
       if (taken && live.system !== undefined) {
         entry.system = live.system.hash
         entry.systemSentAt = live.system.at
+        if (live.system.resent !== undefined) {
+          this.note("system.resent", { sessionID: entry.sessionID, ...live.system.resent })
+        }
       }
       // A checkpoint's own turn consumes it: the checkpoint is the head of the delivered
       // lineage now, and what it swallowed has been delivered. The journal stops mapping
