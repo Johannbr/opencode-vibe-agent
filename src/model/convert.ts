@@ -235,6 +235,17 @@ export function contextFromUpdate(update: Update): number | undefined {
   return used === undefined || used === 0 ? undefined : used
 }
 
+/**
+ * `usage_update.used` as the gauge itself, the zero included. `contextFromUpdate` reads zero as
+ * no measurement, which is what a split needs; this one is the reading a compaction is noticed
+ * by: an unmeasured snapshot holds the last gauge, so a zero after a measurement is the
+ * compaction that emptied it (§3.3, `vibe/app_server/_unified_harness_backend_adapter.py`).
+ * Absent when the update carries no number at all.
+ */
+export function gaugeFromUpdate(update: Update): number | undefined {
+  return number(update.used)
+}
+
 /** Whether two snapshots carry the same counters, so a repeat says nothing new. */
 export function sameCounts(left: Counts, right: Counts): boolean {
   return left.input === right.input && left.cached === right.cached && left.output === right.output

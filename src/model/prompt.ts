@@ -140,33 +140,42 @@ function systemBody(
   return body
 }
 
-/** One `<opencode-system>` block, its body opened with the replaces sentence when it has one. */
-function systemBlockText(body: string, replaces: boolean): string {
-  return [SYSTEM_OPEN, replaces ? `${SYSTEM_REPLACES}\n${body}` : body, SYSTEM_CLOSE].join("\n")
+/** One `<opencode-system>` block around its body. */
+function systemBlockText(body: string): string {
+  return [SYSTEM_OPEN, body, SYSTEM_CLOSE].join("\n")
 }
 
 /**
- * The `<opencode-system>` block of one request, rendered the way a seed renders it, for the
- * turn that has to send it again: OpenCode applies the agent role and instructions on every
- * request, so a session whose system content changed receives the new block (§3.2), and one
- * Vibe compacted receives the block its first prompt carried once more (§3.3). `replaces`
- * opens it with the one sentence that says an earlier block is superseded. Absent when the
- * request carries no system message, or when Vibe already holds everything it said.
+ * The `<opencode-system>` block of one request, rendered the way a re-send carries it: OpenCode
+ * applies the agent role and instructions on every request, so a session whose system content
+ * changed receives the new block (§3.2), and one Vibe compacted receives the block its first
+ * prompt carried once more (§3.3). Every system message the request carries becomes one block,
+ * so one sentence can announce it and the note opens it once. Absent when the request carries
+ * no system message, or when Vibe already holds everything they said.
  */
 export function systemBlock(
   prompt: LanguageModelV3Prompt,
   sources?: InstructionSources,
   note?: string,
-  replaces = false,
 ): string | undefined {
-  const bodies: string[] = []
+  const forwarded: string[] = []
   for (const message of prompt) {
     if (message.role !== "system") continue
-    const body = systemBody(message.content, sources, note)
-    if (body !== undefined) bodies.push(body)
+    const body = systemBody(message.content, sources, undefined)
+    if (body !== undefined) forwarded.push(body)
   }
-  if (bodies.length === 0) return undefined
-  return bodies.map((body, index) => systemBlockText(body, replaces && index === 0)).join("\n")
+  if (forwarded.length === 0) return undefined
+  const text = forwarded.join("\n")
+  return systemBlockText(note === undefined || text.length === 0 ? text : `${note}\n${text}`)
+}
+
+/**
+ * The same block as a re-send carries it: the replaces sentence opens its body, so a session
+ * hears the earlier block superseded once, whether the request carried one system message or
+ * several. A block `systemBlock` built always opens with the tag and a line break.
+ */
+export function replacingBlock(block: string): string {
+  return `${SYSTEM_OPEN}\n${SYSTEM_REPLACES}\n${block.slice(SYSTEM_OPEN.length + 1)}`
 }
 
 /**
@@ -340,7 +349,7 @@ export function transcript(
       blocks.push({
         render: () => {
           const body = systemBody(content, sources, note)
-          return body === undefined ? undefined : systemBlockText(body, false)
+          return body === undefined ? undefined : systemBlockText(body)
         },
       })
       continue
