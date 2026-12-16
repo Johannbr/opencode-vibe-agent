@@ -455,23 +455,32 @@ export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: str
 }
 
 /**
- * The Vibe builtin each bridged tool replaces, in the order the note lists them. Only a pair
- * whose bridged tool the request carried is named: a mapping to a tool this session lacks is
- * one more name the model cannot call.
+ * The bridged tool, and the Vibe builtins it replaces, in the order the note lists them. `shell`
+ * covers all three of Vibe's command tools; `process.*` stays unmapped because no bridged tool
+ * replaces it. Only an entry whose tool the request carried is named: a mapping to a tool this
+ * session lacks is one more name the model cannot call.
  */
-const BUILTIN_EQUIVALENTS: ReadonlyArray<readonly [string, string]> = [
-  ["bash", "shell"],
-  ["read_file", "read"],
-  ["write_file", "write"],
-  ["edit", "edit"],
-  ["grep", "grep"],
-  ["skill", "skill"],
-  ["web_fetch", "webfetch"],
-  ["web_search", "websearch"],
-  ["todo", "todowrite"],
-  ["task", "subagent"],
-  ["ask_user_question", "question"],
+const BUILTIN_EQUIVALENTS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["shell", ["bash", "git_bash", "powershell"]],
+  ["read", ["read_file"]],
+  ["write", ["write_file"]],
+  ["edit", ["edit"]],
+  ["grep", ["grep"]],
+  ["skill", ["skill"]],
+  ["webfetch", ["web_fetch"]],
+  ["websearch", ["web_search"]],
+  ["todowrite", ["todo"]],
+  ["subagent", ["task"]],
+  ["question", ["ask_user_question"]],
 ]
+
+/** One mapping's builtin list as prose: `` `a` ``, `` `a` or `b` ``, and so on. */
+function orList(names: readonly string[]): string {
+  const quoted = names.map((name) => `\`${name}\``)
+  return quoted.length < 2
+    ? quoted.join("")
+    : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`
+}
 
 /** `"opencode"` mode's paragraph: the bridged names, what each replaces, and the background rule. */
 function opencodeHead(prefix: string, tools: readonly string[]): string {
@@ -481,11 +490,11 @@ function opencodeHead(prefix: string, tools: readonly string[]): string {
       : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
         `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.`
   const offered = new Set(tools)
-  const map = BUILTIN_EQUIVALENTS.flatMap(([builtin, bridged]) =>
-    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for \`${builtin}\``] : [],
+  const map = BUILTIN_EQUIVALENTS.flatMap(([bridged, builtins]) =>
+    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for ${orList(builtins)}`] : [],
   ).join(", ")
   return (
-    `${subject} Vibe's own tools do not exist in this session${map.length === 0 ? "" : `: ${map}`}. ` +
+    `${subject} Vibe's own tools do not exist here; a call to one is denied.${map.length === 0 ? "" : ` Use ${map}.`} ` +
     "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
   )
 }

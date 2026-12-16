@@ -30,7 +30,7 @@ const SKILLS_OPEN = "<available_skills>"
  * catalogue that names one the session cannot call is a skill the model never loads.
  */
 function skillCatalogue(text: string, tool: string): string {
-  const named = text.replaceAll("`skill` tool", `\`${tool}\` tool`).replaceAll("skill tool", `\`${tool}\` tool`)
+  const named = text.replaceAll(/\bskill tool\b/g, `${tool} tool`)
   return named.includes(SKILLS_OPEN)
     ? named.replace(SKILLS_OPEN, `${SKILLS_OPEN}\nLoad every listed skill with \`${tool}\`.`)
     : named

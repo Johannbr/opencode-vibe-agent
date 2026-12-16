@@ -962,8 +962,9 @@ decided the skill does not exist. What the note can say follows the mode (`bridg
 bridge by its prefix and says to read a bridged tool's description before its first call, since a tool Vibe also has
 natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried by its exact
 `mcp_opencode_host.<tool>` name — or says that request carried none — states that Vibe's own tools do not exist in the
-session, and maps each Vibe builtin the request offers a replacement for to that bridged tool, so a model that
-would reach for `bash` or `read_file` reads the name it can call instead. It adds the one thing a model cannot guess:
+session and a call to one is denied, and maps each Vibe builtin the request offers a replacement for to that bridged
+tool, so a model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. It adds the
+one thing a model cannot guess:
 a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
 child does not have. The detail stays in the advertised descriptions,

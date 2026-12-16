@@ -192,9 +192,10 @@ Vibe's terminal shortcuts do not apply, and its four commands reach it only as t
 bridge on, the note adds that the tools and skills that block names are OpenCode's, reached through these
 `mcp_opencode_host` tools; in `"vibe"` mode it says to read a bridged tool's description before its first call, since
 a tool Vibe also has natively says there when to prefer it, while in `"opencode"` mode it names every bridged tool the
-session has — or says the request carried none — states that Vibe's own tools do not exist there, names the bridged
-tool that replaces each Vibe builtin it can, and adds that a background result arrives as a message; the block's own
-skill catalogue names the bridged `skill` loader, and the bundled skill is named when this activation registered it.
+session has — or says the request carried none — states that Vibe's own tools do not exist there and a call to one is
+denied, names the bridged tool that replaces each Vibe builtin it can, and adds that a background result arrives as a
+message; the block's own skill catalogue names the bridged `skill` loader, and the bundled skill is named when this
+activation registered it.
 A request that passes no `subagent` leaves the session with no delegation tool at all, which is said once as
 `tools.no-delegation`.
 
