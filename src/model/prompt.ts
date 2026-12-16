@@ -3,7 +3,9 @@
 //
 // Vibe keeps its own history, so a turn normally sends only the user inputs
 // admitted since the last delivered one. The first prompt of a Vibe session
-// carries the OpenCode system/role instructions as well, and the one fallback —
+// carries the OpenCode system/role instructions as well, and a later prompt carries
+// them again when they changed or a compaction may have dropped them, saying that
+// block replaces the earlier one. The one fallback —
 // a request that no longer extends the delivered messages — renders the whole
 // visible conversation as plain text instead (the seed below). The project and
 // user `AGENTS.md` files Vibe loads itself are removed from that system message,
@@ -20,8 +22,27 @@ import { stripLoadedInstructions, type InstructionSources } from "./instructions
 
 const SYSTEM_OPEN = "<opencode-system>"
 const SYSTEM_CLOSE = "</opencode-system>"
+/**
+ * The one sentence a block re-sent mid-session opens with (§3.2): OpenCode applies the agent
+ * role and instructions on every request, so a session can receive more than one, and the
+ * later one is the one to read.
+ */
+export const SYSTEM_REPLACES = "This block replaces the earlier one sent in this session."
 const TRANSCRIPT_OPEN = "<opencode-transcript>"
 const TRANSCRIPT_CLOSE = "</opencode-transcript>"
+const SKILLS_OPEN = "<available_skills>"
+
+/**
+ * OpenCode's skill catalogue with its own `skill` tool pointed at the bridged loader
+ * (ARCHITECTURE §4.6): in `"opencode"` mode the child has no `skill` tool of its own, and a
+ * catalogue that names one the session cannot call is a skill the model never loads.
+ */
+function skillCatalogue(text: string, tool: string): string {
+  const named = text.replaceAll(/\bskill tool\b/g, `${tool} tool`)
+  return named.includes(SKILLS_OPEN)
+    ? named.replace(SKILLS_OPEN, `${SKILLS_OPEN}\nLoad every listed skill with \`${tool}\`.`)
+    : named
+}
 
 interface Rendered {
   /** The whole visible prompt as one text block: the seed of a new session. */
@@ -110,6 +131,81 @@ export function textOf(content: unknown): string[] {
 
 function block(role: string, lines: ReadonlyArray<string>): string {
   return [`<${role}>`, ...lines, `</${role}>`].join("\n")
+}
+
+/**
+ * The body of one system message's block: the plugin's note, then what OpenCode forwarded
+ * minus the instruction files Vibe reads itself, with the skill catalogue pointed at the loader
+ * this session can call (`skillTool`). Absent when the strip left nothing, which is what tells a
+ * seed that Vibe already holds everything the message said (§3.2).
+ */
+function systemBody(
+  content: RequestContent,
+  sources: InstructionSources | undefined,
+  note: string | undefined,
+  skillTool: string | undefined,
+): string | undefined {
+  const text = typeof content === "string" ? content : textOf(content).join("\n")
+  const forwarded = sources === undefined ? text : stripLoadedInstructions(text, sources)
+  const body = note === undefined ? forwarded : forwarded.length === 0 ? note : `${note}\n${forwarded}`
+  const named = skillTool === undefined ? body : skillCatalogue(body, skillTool)
+  // Everything Vibe already holds: there is nothing left to say. A system message that was
+  // empty to begin with is still forwarded, exactly as 0.1.1 rendered it — nothing was
+  // stripped from it, so nothing about it is this module's to drop.
+  if (named.length === 0 && text.length !== 0) return undefined
+  return named
+}
+
+/** One `<opencode-system>` block around its body. */
+function systemBlockText(body: string): string {
+  return [SYSTEM_OPEN, body, SYSTEM_CLOSE].join("\n")
+}
+
+/**
+ * The `<opencode-system>` block of one request, rendered the way a re-send carries it: OpenCode
+ * applies the agent role and instructions on every request, so a session whose system content
+ * changed receives the new block (§3.2), and one Vibe compacted receives the block its first
+ * prompt carried once more (§3.3). Every system message the request carries becomes one block,
+ * so one sentence can announce it and the note opens it once. `skillTool` names the loader the
+ * way a seed's block does, so a re-sent catalogue cannot point at a tool this mode denies.
+ * Absent when the request carries no system message, or when Vibe already holds everything they
+ * said.
+ */
+export function systemBlock(
+  prompt: LanguageModelV3Prompt,
+  sources?: InstructionSources,
+  note?: string,
+  skillTool?: string,
+): string | undefined {
+  const forwarded: string[] = []
+  for (const message of prompt) {
+    if (message.role !== "system") continue
+    const body = systemBody(message.content, sources, undefined, undefined)
+    if (body !== undefined) forwarded.push(body)
+  }
+  if (forwarded.length === 0) return undefined
+  const text = forwarded.join("\n")
+  const body = note === undefined || text.length === 0 ? text : `${note}\n${text}`
+  return systemBlockText(skillTool === undefined ? body : skillCatalogue(body, skillTool))
+}
+
+/**
+ * The same block as a re-send carries it: the replaces sentence opens its body, so a session
+ * hears the earlier block superseded once, whether the request carried one system message or
+ * several. A block `systemBlock` built always opens with the tag and a line break.
+ */
+export function replacingBlock(block: string): string {
+  return `${SYSTEM_OPEN}\n${SYSTEM_REPLACES}\n${block.slice(SYSTEM_OPEN.length + 1)}`
+}
+
+/**
+ * The block one plain-text user message renders to, which is what a synthetic notice the
+ * plugin enqueued itself looks like in a later request (§4.6). The same `block` call
+ * `transcript` makes for a message with no images, so a caller matching one against the
+ * render cannot drift from it.
+ */
+export function userBlock(text: string): string {
+  return block("user", [text])
 }
 
 /**
@@ -251,6 +347,10 @@ interface SeedBlock {
  * nothing but files Vibe already has, or nothing at all, still says where the model runs.
  * It never reaches a user block, so the lineage keys are the same with or without it.
  *
+ * `skillTool` is the bridged skill loader `"opencode"` mode names in that block's own skill
+ * catalogue, and absent wherever Vibe's `skill` tool is the loader, so its wording is
+ * forwarded as the host wrote it.
+ *
  * The seed is built the first time it is read, and the users, images and keys are built
  * once. A turn that only extends the delivered messages reads those three and never
  * renders the system, assistant and tool blocks — the majority of a long history — while
@@ -260,6 +360,7 @@ export function transcript(
   prompt: LanguageModelV3Prompt,
   sources?: InstructionSources,
   note?: string,
+  skillTool?: string,
 ): Rendered {
   const blocks: SeedBlock[] = []
   const users: string[] = []
@@ -272,14 +373,8 @@ export function transcript(
       // Deferred: the strip and the note are read by the seed alone (§3.2).
       blocks.push({
         render: () => {
-          const text = typeof content === "string" ? content : textOf(content).join("\n")
-          const forwarded = sources === undefined ? text : stripLoadedInstructions(text, sources)
-          const body = note === undefined ? forwarded : forwarded.length === 0 ? note : `${note}\n${forwarded}`
-          // Everything Vibe already holds: there is nothing left to say. A system message that
-          // was empty to begin with is still forwarded, exactly as 0.1.1 rendered it — nothing
-          // was stripped from it, so nothing about it is this module's to drop.
-          if (body.length === 0 && text.length !== 0) return undefined
-          return [SYSTEM_OPEN, body, SYSTEM_CLOSE].join("\n")
+          const body = systemBody(content, sources, note, skillTool)
+          return body === undefined ? undefined : systemBlockText(body)
         },
       })
       continue

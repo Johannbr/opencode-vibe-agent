@@ -496,7 +496,7 @@ describe("delivery accounting", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: "session-1",
       inboxID: "msg_w",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     expect(h.sessions.wakeIdsFor("session-1", ["msg_w"])).toEqual(["msg_w"])
 
@@ -1253,7 +1253,7 @@ describe("one accepted turn's durable writes", () => {
     h.sessions.inboxEvent("session.inbox.enqueued", {
       sessionID: "session-1",
       inboxID: "msg_w",
-      item: { type: "synthetic", payload: { metadata: { source: "subagent" } } },
+      item: { type: "synthetic", payload: { metadata: { source: "subagent", childID: "ses_child" } } },
     })
     h.open("turn-may-end")
     const result = await turn
@@ -3157,6 +3157,33 @@ describe("session control", () => {
     expect(env.MISTRAL_API_KEY).toBeNull()
     expect(env.PATH).toBe("set")
     await h.dispose()
+  })
+
+  test("an `opencode` mode child carries the six levers, and a `vibe` mode child carries none", async () => {
+    // The harness runs the environment activation builds for the mode (ARCHITECTURE §4.6), so
+    // this is what `vibe-acp` actually starts with: the levers are the child's, not the plugin's.
+    const open = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await open.ready()
+    await driveTurn(open.sessions, { prompt: userPrompt("one") })
+    const env = open.childEnv()
+    for (const name of [
+      "VIBE_ENABLED_TOOLS",
+      "VIBE_DISABLED_TOOLS",
+      "VIBE_ENABLE_SUBAGENTS",
+      "VIBE_ENABLE_BACKGROUND_PROCESSES",
+      "VIBE_ENABLE_CONNECTORS",
+      "VIBE_DISABLED_SKILLS",
+    ]) {
+      expect(env[name]).toBe("set")
+    }
+    // The one lever that would remove the bridge too is never set.
+    expect(env.VIBE_ENABLE_MCP).toBeUndefined()
+    await open.dispose()
+
+    const vibe = harness({ turns: [[{ text: "a" }]] })
+    await driveTurn(vibe.sessions, { prompt: userPrompt("one") })
+    expect(vibe.childEnv().VIBE_ENABLED_TOOLS).toBeNull()
+    await vibe.dispose()
   })
 
   test("a directory that is not local and existing is refused before the spawn", async () => {

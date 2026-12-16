@@ -21,7 +21,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { PluginOptions } from "@opencode/plugin"
-import { decideHostTools } from "./config.ts"
+import { DEFAULT_TOOL_MODE, decideHostTools, isToolMode, type ToolMode } from "./config.ts"
 
 /** The file this plugin owns, inside OpenCode's global config directory. */
 export const SETTINGS_FILE = "vibe-agent.json"
@@ -44,6 +44,7 @@ const SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "prestart",
   "containment",
   "hostTools",
+  "toolMode",
   "bridgeBinary",
   "allowPayg",
   "idleTimeout",
@@ -62,6 +63,8 @@ interface Draft {
   prestart?: boolean
   containment?: ContainmentMode
   hostTools?: readonly string[] | null
+  /** Which set of tools every session of this instance runs with (ARCHITECTURE §4.6). */
+  toolMode?: ToolMode
   bridgeBinary?: string
   allowPayg?: boolean
   /** Minutes a child may sit idle before it is retired; `0` or `false` is never (§3.1). */
@@ -197,14 +200,18 @@ export function parseSettings(text: string): ParsedSettings {
           warnings.push('"hostTools" must be null or an array of host tool names, so it is ignored')
           break
         }
-        // The one authority on what may be bridged is `decideHostTools`, which activation
-        // runs too; here its refusal is a warning that keeps the rest of the file.
-        const refusal = hostToolsRefusal(value)
-        if (refusal !== undefined) {
-          warnings.push(refusal)
+        // What the names mean is judged by `resolveOptions`, once the mode is settled: whether a
+        // host name Vibe already has can be bridged is a fact about the mode, and the mode may
+        // come from the options as well as from this file (§4.6).
+        draft.hostTools = value
+        break
+      }
+      case "toolMode": {
+        if (!isToolMode(raw)) {
+          warnings.push('"toolMode" must be "opencode" or "vibe", so it is ignored')
           break
         }
-        draft.hostTools = value
+        draft.toolMode = raw
         break
       }
       case "allowPayg": {
@@ -302,9 +309,9 @@ export function idleTimeoutMs(value: PluginSettings["idleTimeout"]): number | un
 }
 
 /** `decideHostTools`'s refusal, in the file's own voice, or `undefined` when the list is usable. */
-function hostToolsRefusal(tools: readonly string[]): string | undefined {
+function hostToolsRefusal(tools: readonly string[], mode: ToolMode): string | undefined {
   try {
-    decideHostTools(tools)
+    decideHostTools(tools, mode)
     return undefined
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -393,6 +400,25 @@ export function resolveOptions(input: ResolveInput): ResolvedOptions {
         'vibe-agent: the plugin option "idleTimeout" must be a number of minutes or false, so it is ignored',
       )
     } else draft.idleTimeout = value
+  }
+  // `toolMode` works from either place too, and a value that is neither mode earns its own
+  // warning instead of quietly running the default (§4.6). `null` and `undefined` are both
+  // "not set", the reading `optionFailure` gives them.
+  const toolMode = options.toolMode
+  if (draft.toolMode === undefined && toolMode != null) {
+    if (isToolMode(toolMode)) draft.toolMode = toolMode
+    else warnings.push('vibe-agent: the plugin option "toolMode" must be "opencode" or "vibe", so it is ignored')
+  }
+  // `hostTools` is judged here, once the mode is settled (§4.6, §3.12): whether a name Vibe
+  // already has can be bridged depends on the mode, and the mode may come from the options. A
+  // list this mode cannot use is one warning and an absent key, never a throw at activation.
+  const mode = draft.toolMode ?? DEFAULT_TOOL_MODE
+  if (draft.hostTools !== undefined && draft.hostTools !== null) {
+    const refusal = hostToolsRefusal(draft.hostTools, mode)
+    if (refusal !== undefined) {
+      warnings.push(`vibe-agent: ${refusal}`)
+      draft.hostTools = undefined
+    }
   }
   // Not `?? null`: a null option is the operator's "no value", not a setting to refuse.
   for (const key of FILE_ONLY) {
