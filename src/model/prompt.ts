@@ -3,7 +3,9 @@
 //
 // Vibe keeps its own history, so a turn normally sends only the user inputs
 // admitted since the last delivered one. The first prompt of a Vibe session
-// carries the OpenCode system/role instructions as well, and the one fallback —
+// carries the OpenCode system/role instructions as well, and a later prompt carries
+// them again when they changed or a compaction may have dropped them, saying that
+// block replaces the earlier one. The one fallback —
 // a request that no longer extends the delivered messages — renders the whole
 // visible conversation as plain text instead (the seed below). The project and
 // user `AGENTS.md` files Vibe loads itself are removed from that system message,
@@ -20,6 +22,12 @@ import { stripLoadedInstructions, type InstructionSources } from "./instructions
 
 const SYSTEM_OPEN = "<opencode-system>"
 const SYSTEM_CLOSE = "</opencode-system>"
+/**
+ * The one sentence a block re-sent mid-session opens with (§3.2): OpenCode applies the agent
+ * role and instructions on every request, so a session can receive more than one, and the
+ * later one is the one to read.
+ */
+export const SYSTEM_REPLACES = "This block replaces the earlier one sent in this session."
 const TRANSCRIPT_OPEN = "<opencode-transcript>"
 const TRANSCRIPT_CLOSE = "</opencode-transcript>"
 
@@ -110,6 +118,55 @@ export function textOf(content: unknown): string[] {
 
 function block(role: string, lines: ReadonlyArray<string>): string {
   return [`<${role}>`, ...lines, `</${role}>`].join("\n")
+}
+
+/**
+ * The body of one system message's block: the plugin's note, then what OpenCode forwarded
+ * minus the instruction files Vibe reads itself. Absent when the strip left nothing, which is
+ * what tells a seed that Vibe already holds everything the message said (§3.2).
+ */
+function systemBody(
+  content: RequestContent,
+  sources: InstructionSources | undefined,
+  note: string | undefined,
+): string | undefined {
+  const text = typeof content === "string" ? content : textOf(content).join("\n")
+  const forwarded = sources === undefined ? text : stripLoadedInstructions(text, sources)
+  const body = note === undefined ? forwarded : forwarded.length === 0 ? note : `${note}\n${forwarded}`
+  // Everything Vibe already holds: there is nothing left to say. A system message that was
+  // empty to begin with is still forwarded, exactly as 0.1.1 rendered it — nothing was
+  // stripped from it, so nothing about it is this module's to drop.
+  if (body.length === 0 && text.length !== 0) return undefined
+  return body
+}
+
+/** One `<opencode-system>` block, its body opened with the replaces sentence when it has one. */
+function systemBlockText(body: string, replaces: boolean): string {
+  return [SYSTEM_OPEN, replaces ? `${SYSTEM_REPLACES}\n${body}` : body, SYSTEM_CLOSE].join("\n")
+}
+
+/**
+ * The `<opencode-system>` block of one request, rendered the way a seed renders it, for the
+ * turn that has to send it again: OpenCode applies the agent role and instructions on every
+ * request, so a session whose system content changed receives the new block (§3.2), and one
+ * Vibe compacted receives the block its first prompt carried once more (§3.3). `replaces`
+ * opens it with the one sentence that says an earlier block is superseded. Absent when the
+ * request carries no system message, or when Vibe already holds everything it said.
+ */
+export function systemBlock(
+  prompt: LanguageModelV3Prompt,
+  sources?: InstructionSources,
+  note?: string,
+  replaces = false,
+): string | undefined {
+  const bodies: string[] = []
+  for (const message of prompt) {
+    if (message.role !== "system") continue
+    const body = systemBody(message.content, sources, note)
+    if (body !== undefined) bodies.push(body)
+  }
+  if (bodies.length === 0) return undefined
+  return bodies.map((body, index) => systemBlockText(body, replaces && index === 0)).join("\n")
 }
 
 /**
@@ -282,14 +339,8 @@ export function transcript(
       // Deferred: the strip and the note are read by the seed alone (§3.2).
       blocks.push({
         render: () => {
-          const text = typeof content === "string" ? content : textOf(content).join("\n")
-          const forwarded = sources === undefined ? text : stripLoadedInstructions(text, sources)
-          const body = note === undefined ? forwarded : forwarded.length === 0 ? note : `${note}\n${forwarded}`
-          // Everything Vibe already holds: there is nothing left to say. A system message that
-          // was empty to begin with is still forwarded, exactly as 0.1.1 rendered it — nothing
-          // was stripped from it, so nothing about it is this module's to drop.
-          if (body.length === 0 && text.length !== 0) return undefined
-          return [SYSTEM_OPEN, body, SYSTEM_CLOSE].join("\n")
+          const body = systemBody(content, sources, note)
+          return body === undefined ? undefined : systemBlockText(body, false)
         },
       })
       continue
