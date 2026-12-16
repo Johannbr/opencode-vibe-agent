@@ -332,6 +332,12 @@ function mcpResult(
   }
 }
 
+/** `mcpResult` once the fake has logged it: the answer a park record is waited on. */
+async function mcpAnswer(h: Harness, index = 0) {
+  await waitFor(() => (h.entries("mcp-result").length > index ? true : undefined))
+  return mcpResult(h, index)
+}
+
 /**
  * The content blocks one tool-result output becomes, as the park replies with them. The
  * blocking cases are asked here directly: the rule is a pure function of the output, and
@@ -421,7 +427,7 @@ describe("the bridgeBinary option", () => {
   })
 })
 
-describe("hostTools off ([] or null) is byte-identical to 0.1.1", () => {
+describe("no bridge attached (hostTools absent): an mcp_ call keeps the generic relay", () => {
   test("no bridge is attached, the ask keeps the generic relay, and wakes are ignored", async () => {
     const h = harness({
       turns: [
@@ -794,7 +800,7 @@ describe("the bridge attach", () => {
     // `isError` result and a diagnostic, so a stale `tools/list` fails closed." A JSON-RPC
     // error becomes `mcp_transport_failed` in Vibe with the text dropped, so the model would
     // be told nothing it can act on.
-    const result = await waitFor(() => (h.entries("mcp-result").length > 0 ? mcpResult(h) : undefined))
+    const result = await mcpAnswer(h)
     expect(result.isError).toBe(true)
     expect(result.content[0]?.text).toContain("nope")
     expect(result.content[0]?.text).toContain("not advertised")
@@ -1741,8 +1747,17 @@ describe("the opencode tool mode", () => {
     // OpenCode's own description of `shell` is what the model reads: no deadline this plugin
     // invented, because the command runs under OpenCode's own timeout and backgrounding.
     expect(described.shell).toBe("the shell tool")
-    // The background rule stays, without the wait tool that mode switched off.
-    expect(described.subagent).toBe(`${toolSteer("subagent", "opencode")!} ${tool("subagent").description!}`)
+    // The background rule stays, without the wait tool that mode switched off. Written out
+    // rather than read back from `toolSteer`: the sentence the model acts on is the contract.
+    expect(described.subagent).toBe(
+      "The child runs in the background and its result arrives as a new message only after this turn ends. " +
+        "Do not wait or poll for it: finish your remaining steps and end the turn. Put a model the user names in " +
+        "`model` exactly as written (`provider/model` or `provider/model#variant`) and call at once; leave `model` " +
+        'out when the user names none. A wrong id fails with `Model "<provider>/<id>" is not available.` and starts ' +
+        "nothing; only then look the id up inside `mcp_opencode_host.execute` with " +
+        "`await tools.opencode.models({ provider, query })`. `agent` takes a subagent, such as OpenCode's built-in " +
+        `\`general\` or \`explore\`; a primary agent fails. ${tool("subagent").description!}`,
+    )
   })
 
   const NOTE = (subject: string, map: string, tail: string) =>
@@ -1760,6 +1775,7 @@ describe("the opencode tool mode", () => {
     [
       "read and shell",
       ["read", "shell"],
+      undefined,
       NOTE(
         NAMED("mcp_opencode_host.read, mcp_opencode_host.shell"),
         "`mcp_opencode_host.shell` for `bash`, `git_bash` or `powershell`, " +
@@ -1770,32 +1786,29 @@ describe("the opencode tool mode", () => {
     [
       "read only",
       ["read"],
+      undefined,
       // `shell` is not advertised, so Vibe's three command tools are not mapped to a tool this
       // session lacks.
       NOTE(NAMED("mcp_opencode_host.read"), "`mcp_opencode_host.read` for `read_file`", ""),
     ],
-    ["nothing carried", [], NOTE(NONE, "", "")],
-  ])("the seed's note names what is advertised: %s", async (_what, names, note) => {
+    ["nothing carried", [], undefined, NOTE(NONE, "", "")],
+    [
+      "the bundled skill registered",
+      ["read"],
+      "vibe-agent-host-tools",
+      NOTE(
+        NAMED("mcp_opencode_host.read"),
+        "`mcp_opencode_host.read` for `read_file`",
+        " Load a listed skill with mcp_opencode_host.skill; read vibe-agent-host-tools before delegating, asking, " +
+          "or tracking todos.",
+      ),
+    ],
+  ])("the seed's note names what is advertised: %s", async (_what, names, skill, note) => {
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
+    // Absent, the activation registered no skill and the note names none.
+    if (skill !== undefined) h.sessions.skillRegistered(skill)
     await h.drive({ prompt: systemPrompt(SYSTEM, "hello"), tools: names.map(tool) })
-    expect(h.prompts()).toEqual([seed(`${IDENTITY}
-${note}
-${SYSTEM}`)])
-    await h.dispose()
-  })
-
-  test("the note names the bundled skill when this activation registered it", async () => {
-    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
-    await h.ready()
-    h.sessions.skillRegistered("vibe-agent-host-tools")
-    await h.drive({ prompt: systemPrompt(SYSTEM, "hello"), tools: [tool("read")] })
-    const note = NOTE(
-      NAMED("mcp_opencode_host.read"),
-      "`mcp_opencode_host.read` for `read_file`",
-      " Load a listed skill with mcp_opencode_host.skill; read vibe-agent-host-tools before delegating, asking, " +
-        "or tracking todos.",
-    )
     expect(h.prompts()).toEqual([seed(`${IDENTITY}
 ${note}
 ${SYSTEM}`)])
@@ -2096,9 +2109,7 @@ describe("a native Vibe call in the opencode tool mode", () => {
     await h.ready()
     const settled = await h.settle({ prompt: userPrompt("list it") })
     const message = ran("bash")
-    // SAFETY: the harness hands back the error the turn threw, so its own message is this one.
-    expect((settled.error as Error).message).toBe(message)
-    expect(toasts(h).map((entry) => entry.message)).toEqual([message])
+    surfaces(settled, h, message)
     expect(toolResults(settled.parts)).toEqual([
       { type: "tool-result", toolCallId: "n1", toolName: "bash", result: message, isError: true },
     ])
@@ -2822,7 +2833,7 @@ describe("a native call beside a parked bridged call", () => {
       const turn1 = await parkedAgainst(h)
       // The second call is answered while the first park is still waiting, so it never
       // gains a host call of its own.
-      const refused = await waitFor(() => (h.entries("mcp-result").length > 0 ? mcpResult(h, 0) : undefined))
+      const refused = await mcpAnswer(h, 0)
       expect(refused.isError).toBe(true)
       expect(refused.content[0]?.text).toContain("already parked")
       h.open("bash-finishes")
@@ -2918,6 +2929,8 @@ describe("the hybrid park", () => {
     readonly fail?: string
     /** Leaves the session without a synthetic surface, as a host that offers none does. */
     readonly bare?: boolean
+    /** The host's pending-permission surface, for a case that reads what the dock answered. */
+    readonly watch?: MemoryPermissionWatch
   }
 
   /** A hybrid session whose first bridged call is already parked. */
@@ -2934,6 +2947,7 @@ describe("the hybrid park", () => {
       toolMode: "opencode",
       ...(rig.bare === true ? undefined : { synthetic: synthetic.synthetic }),
       backgroundAfterMs: rig.bound ?? 5_000,
+      ...(rig.watch === undefined ? undefined : { permissionWatch: rig.watch }),
       // Only the case that measures a fence names a settle bound; the rest take the default.
       ...(rig.cancelSettleMs === undefined ? undefined : { cancelSettleMs: rig.cancelSettleMs }),
     })
@@ -2998,14 +3012,8 @@ describe("the hybrid park", () => {
 
   test("an ask answered inside the bound runs, and nothing is rejected for it", async () => {
     const watch = new MemoryPermissionWatch()
-    const h = harness(
-      { turns: [DELEGATE_TURN] },
-      { hostTools: ["subagent"], toolMode: "opencode", permissionWatch: watch, backgroundAfterMs: 5_000 },
-    )
-    await h.ready()
+    const { h, turn1, toolCallId } = await hybrid({ script: { turns: [DELEGATE_TURN] }, watch })
     try {
-      const turn1 = h.driveLive({ prompt: userPrompt("delegate this") })
-      const toolCallId = await parked(turn1)
       await h.sessions.permissionAsked({ sessionID: SESSION, action: "subagent", requestID: "per_1", toolCallId })
       // The dock's answer is the user's: the plugin adds no policy and rejects nothing.
       expect(watch.replies).toEqual([])
@@ -3026,7 +3034,7 @@ describe("the hybrid park", () => {
     const { h, turn1 } = await hybrid({ script: { turns: [SLOW] }, bound: 100 })
     try {
       expect(await parked(turn1)).toBe("host-1")
-      const answer = await waitFor(() => (h.entries("mcp-result").length > 0 ? mcpResult(h) : undefined))
+      const answer = await mcpAnswer(h)
       expect(answer.isError).toBeUndefined()
       expect(answer.content).toEqual([{ type: "text", text: stillRunning("subagent", "host-1") }])
       // The turn ends normally. Its text after that answer belongs to a stream the host
@@ -3081,7 +3089,7 @@ describe("the hybrid park", () => {
     const { h, synthetic, turn1, toolCallId } = await hybrid({ script: { turns: [SLOW] } })
     try {
       await declined(h, toolCallId)
-      const answer = await waitFor(() => (h.entries("mcp-result").length > 0 ? mcpResult(h) : undefined))
+      const answer = await mcpAnswer(h)
       expect(answer.isError).toBe(true)
       expect(answer.content).toEqual([{ type: "text", text: "rejected by the user" }])
       // A decline is not a fence: Vibe's turn carries on from the answer.
@@ -3121,7 +3129,7 @@ describe("the hybrid park", () => {
       expect(finish(second.parts)?.finishReason.unified).toBe("tool-calls")
       // B is declined: that call is answered, and the first carrier wakes the session.
       await declined(h, "host-2", "todowrite")
-      const first = await waitFor(() => (h.entries("mcp-result").length > 1 ? mcpResult(h, 1) : undefined))
+      const first = await mcpAnswer(h, 1)
       expect(first.content).toEqual([{ type: "text", text: "rejected by the user" }])
       // C arrives while the turn is detached, so it waits for the request the carrier opens.
       const waiting = await waitFor(() =>
@@ -3135,7 +3143,7 @@ describe("the hybrid park", () => {
       expect(await waitFor(() => toolCalls(third.parts)[0])).toMatchObject({ toolCallId: "host-3" })
       // C is declined too, and Vibe's last text is left for the next request.
       await declined(h, "host-3", "todowrite")
-      const secondDecline = await waitFor(() => (h.entries("mcp-result").length > 2 ? mcpResult(h, 2) : undefined))
+      const secondDecline = await mcpAnswer(h, 2)
       expect(secondDecline.content).toEqual([{ type: "text", text: "rejected by the user" }])
       await waitFor(() => (synthetic.calls.length > 1 ? true : undefined))
       // The last carrier request replays Vibe's answer and sends nothing to Vibe.
@@ -3248,7 +3256,7 @@ describe("the hybrid park", () => {
       // sends next is never injected and its own clock runs out. The bound is said as it is:
       // a second and a half is not two seconds.
       const unstarted = "vibe-agent: the bridged call todowrite (host-2) was not started within 1.5 s; nothing ran."
-      const refused = await waitFor(() => (h.entries("mcp-result").length > 1 ? mcpResult(h, 1) : undefined))
+      const refused = await mcpAnswer(h, 1)
       expect(refused.isError).toBe(true)
       expect(refused.content[0]!.text).toBe(unstarted)
       expect(h.notified.filter((entry) => entry.level === "warning").map((entry) => entry.message)).toEqual([unstarted])
@@ -3462,9 +3470,7 @@ describe("the hybrid park", () => {
     // The first request's stream closed at the park, and the turn ran on: the request that
     // attached to it is the only stream left to carry a native call that ran (D4, §4.6).
     const STRAY = [
-      { call: { id: "c1", tool: BRIDGED, input: SUBAGENT_INPUT } },
-      { permission: { id: "c1" } },
-      { mcpCallAsync: { tool: "subagent", input: SUBAGENT_INPUT } },
+      ...BRIDGED_CALL,
       { gate: "stray-runs" },
       { call: { id: "n1", tool: "bash", input: { command: "ls" } } },
       { update: { id: "n1", status: "completed", text: "listing" } },
@@ -3478,9 +3484,7 @@ describe("the hybrid park", () => {
     h.open("stray-runs")
     const settled = await turn2.done
     const message = ran("bash")
-    // SAFETY: the harness hands back the error the request threw, so its own message is this one.
-    expect((settled.error as Error).message).toBe(message)
-    expect(toasts(h).map((entry) => entry.message)).toEqual([message])
+    surfaces(settled, h, message)
     expect(fences(h)).toHaveLength(1)
     expect(toolResults(settled.parts)).toEqual([
       { type: "tool-result", toolCallId: "n1", toolName: "bash", result: message, isError: true },
