@@ -121,7 +121,9 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   next request in that location spawns a child or asks for a spare exactly as it does after a spare that exited, so
   what the retirement costs is one cold start there and nothing else. It is one idle process per activation until then
   (README).
-- One persistent ACP session per OpenCode session (`session/new`, `cwd` = the session directory).
+- One persistent ACP session per OpenCode session (`session/new`, `cwd` = the session directory). The entry's context
+  gauge starts without a reading here: the `used: 0` a new session reports is one that has measured no call, not a
+  compaction that emptied it (§3.3).
   `clientCapabilities` advertises no fs or terminal, so Vibe keeps its native tools and reaches the workspace only
   through the tools it contains itself. The one capability this client can advertise is `elicitation.form`, and only
   when the child can show that form in OpenCode's own question dock (§4.7): it is a UI, not an action Vibe takes through
@@ -229,8 +231,9 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   different instructions, a different skills catalogue, this plugin's own note naming a different set of tools — receives
   the current block ahead of the user input, opened with `This block replaces the earlier one sent in this session.`
   The tools the note names are sorted, so a host that reorders the tools it offers is not a change, and a date line that
-  moves once a day re-sends once a day. Every system message the request carries becomes one block, so one sentence
-  announces it and the note opens it once. A turn whose block is unchanged carries none. The block is the plugin's
+  moves once a day re-sends once a day. A re-send merges every system message the request carries into one block, so
+  one sentence announces it and the note opens it once; the seed renders one block per system message. A turn whose
+  block is unchanged carries none. The block is the plugin's
   paragraph and OpenCode's render, never a user message, so no lineage key moves and no seed is needed: the session
   continues (§3.4). A command prompt carries none, because it has to open with its command (below), and a prompt that
   delivers no user message is refused rather than sent as a block alone; both leave the re-send to the next prompt that
@@ -342,16 +345,21 @@ the history the checkpoint describes, so Vibe's context and prompt cache survive
 rebuilt from the host's summary. A `/compact` the hook already ran for that checkpoint is skipped, and only a `/compact`
 Vibe accepted is a checkpoint's mirror, so one it refused is asked for again on the next turn rather than leaving the
 session uncompacted for as long as the host shows that checkpoint. A compaction also empties the context gauge Vibe
-reports: `usage_update.used` is the newest call's measured context (`vibe/acp/agent.py:1777-1811`), a snapshot that
-measured no call holds the last reading rather than zeroing it
-(`vibe/app_server/_unified_harness_backend_adapter.py:17367-17376`, and `test_unified_stats_hold_the_context_gauge_without_context_usage`),
-and a compaction's own snapshot empties the gauge to zero even when it bills nothing
-(`test_unified_stats_empty_the_gauge_when_a_compaction_bills_nothing`). vibe-acp forwards no compaction event, so a
+reports: `usage_update.used` is the newest call's measured context (`_context_tokens`,
+`vibe/app_server/_unified_harness_backend_adapter.py:31131-31140`, sent as `stats.context_tokens` at
+`vibe/acp/agent.py:2336`). A zero reaches the client two ways in 3.2.3, and only the second is a compaction:
+`session/new` and `session/load` report zero for a session that has measured no call yet (`_snapshot_stats`, same file,
+31143-31154, sent from `vibe/acp/agent.py:833,879`), and a compaction resets the reading to zero
+(`vibe/app_server/_session_api_session.py:826-830`, and
+`test_unified_stats_empty_the_gauge_when_a_compaction_bills_nothing`). A later snapshot that measured no call is not a
+third: it holds the last reading rather than zeroing it (`_advance_stats`, same file, 29164-29181, and
+`test_unified_stats_hold_the_context_gauge_without_context_usage`). The plugin drops its own reading when a fresh Vibe
+session starts (§3.1), so the first zero is never read as a compaction. vibe-acp forwards no compaction event, so a
 reading that falls to zero after a measurement is the notice a compaction neither the hook nor the mirror saw gives, and
-the next prompt sends the `<opencode-system>` block again (§3.2) as it does after the two the plugin performs itself. The
-direction back does not exist: Vibe compacts inside
-a prompt and OpenCode's runner compacts between steps, no plugin surface starts a host compaction from inside a turn, and
-one that did would compact the history the running request is delivering (§6).
+the next prompt sends the `<opencode-system>` block again (§3.2) as it does after the two the plugin performs itself.
+The direction back does not exist: Vibe compacts inside a prompt and OpenCode's runner compacts between steps, no plugin
+surface starts a host compaction from inside a turn, and one that did would compact the history the running request is
+delivering (§6).
 
 ### 3.4 History lineage (native branch first, then the seed)
 If an OpenCode request does not extend the delivered user messages (edit, revert, fork, provider switch, host
@@ -528,8 +536,8 @@ compacts on that same anchor (`packages/tui/src/util/session.ts:46-60`,
 there and sums only the output (`packages/core/src/plugin/provider/claude-agent/language-model/usage.ts:44-55`). This
 plugin reports the final *internal* call's prompt and cache read the same way: the delta between the two `usage_update`
 snapshots that bracket that call, accepted only when it reproduces `usage_update.used`, which is Vibe's own measurement
-of its newest call (`vibe/app_server/_unified_harness_backend_adapter.py:19252-19261`, whose docstring says the
-cumulative counters "climb past the window on their own"). When that check fails, the prompt is a **lower bound**
+of its newest call (`_context_tokens`, `vibe/app_server/_unified_harness_backend_adapter.py:31131-31140`, whose
+docstring says the cumulative counters "climb past the window on their own"). When that check fails, the prompt is a **lower bound**
 instead: `used` less this turn's own output, which the real prompt is never smaller than, because a turn's accumulated
 output is at least its newest call's. Cache reads are part of a prompt, so the read a bracket shows is capped at that
 bound. When no measurement was reported, when a counter reset, or when the turn's own output is unknown — `used` is

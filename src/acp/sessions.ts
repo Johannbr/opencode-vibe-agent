@@ -834,11 +834,12 @@ interface Entry {
    */
   compacted?: { readonly summary: string; readonly keys: ReadonlyArray<string>; readonly covered: number }
   /**
-   * The hash of the `<opencode-system>` block this Vibe session last received (§3.2).
-   * OpenCode applies the agent role and instructions on every request, so a turn whose block
-   * hashes differently sends it again; the hash is kept, never the text. Memory only: a
-   * restart sends one block at most, and claims nothing about replacing what it cannot prove
-   * the session holds.
+   * The hash of the `<opencode-system>` block this Vibe session last received (§3.2), taken over
+   * the merged form every later request is rendered and compared in: the seed renders one block
+   * per system message, a re-send merges them into one. OpenCode applies the agent role and
+   * instructions on every request, so a turn whose block hashes differently sends it again; the
+   * hash is kept, never the text. Memory only: a restart sends one block at most, and claims
+   * nothing about replacing what it cannot prove the session holds.
    */
   system?: string
   /**
@@ -853,8 +854,10 @@ interface Entry {
   /**
    * The context gauge's last reading (`usage_update.used`, §3.6). A measurement that falls to
    * zero is a compaction emptying the gauge — an unmeasured snapshot holds it instead
-   * (`vibe/app_server/_unified_harness_backend_adapter.py:17367-17376`) — and that reading is
-   * the only compaction notice a runtime that forwards no compaction event gives (§3.3).
+   * (`_advance_stats`, `vibe/app_server/_unified_harness_backend_adapter.py:29164-29181`) — and
+   * that reading is the only compaction notice a runtime that forwards no compaction event
+   * gives (§3.3). A fresh Vibe session clears it: the `used: 0` it opens with is a session that
+   * measured no call (§3.1).
    */
   contextUsed?: number
   /**
@@ -4863,7 +4866,7 @@ export class Sessions {
       // A compaction empties Vibe's context gauge, and no ACP event says so: an unmeasured
       // snapshot holds the last reading rather than zeroing it, so a reading that falls to
       // zero is the compaction that emptied it
-      // (`vibe/app_server/_unified_harness_backend_adapter.py:17367-17376`). A compaction the
+      // (`_advance_stats`, `vibe/app_server/_unified_harness_backend_adapter.py:29164-29181`). A compaction the
       // hook and the mirror never saw is still one the block has to follow (§3.2).
       const gauge = gaugeFromUpdate(update)
       if (gauge !== undefined) {
