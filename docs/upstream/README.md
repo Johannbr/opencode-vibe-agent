@@ -10,7 +10,7 @@ has been filed.
 | [acp-mcp-model-access.md](acp-mcp-model-access.md) | an ACP-declared stdio server can ask for `model_access: "direct"`, which puts its tools in the model's direct list |
 | [builtin-tool-families-off.md](builtin-tool-families-off.md) | builtin tool families can be removed from a session's tool list |
 | [session-mcp-servers-only.md](session-mcp-servers-only.md) | a session can run only the MCP servers it declares, so the user's own are neither started nor reported |
-| [compaction-event.md](compaction-event.md) | the compaction checkpoint is guaranteed before the next prompt, or the typed `compaction_update` is emitted, so a client that forwards instructions in the user turn knows to re-send them |
+| [compaction-event.md](compaction-event.md) | the compaction checkpoint is documented and kept as a stable contract, so a client knows when to re-send instructions in the user turn |
 
 Everything is observed against `vibe-acp` 3.2.3. Paths are relative to its installed `vibe` package, except the harness
 models (`mistralai/vibe/harness/…`) and the ACP SDK (`acp/schema.py`, from `agent_client_protocol` 1.0.0). The fixed
