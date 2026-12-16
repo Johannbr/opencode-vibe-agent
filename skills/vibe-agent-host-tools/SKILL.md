@@ -45,7 +45,7 @@ In `vibe` mode Vibe's own `agents.spawn` stays the cheap choice for a short help
 
 Never sleep and never poll for background work.
 
-In `opencode` mode a command goes through `mcp_opencode_host.shell` with no deadline of its own: OpenCode runs it in the foreground under its own timeout and returns its output when it finishes. A command that outlasts that timeout is moved to the background: OpenCode answers with a shell ID at once, and delivers its `<background-result kind="shell" ...>` as a new message after the command ends. There is nothing to wait for, so finish your remaining steps and end your turn.
+In `opencode` mode a command goes through `mcp_opencode_host.shell`, which runs in the foreground and returns its output when it finishes. There is nothing to wait for, so finish your remaining steps and end your turn.
 
 ## Delegating with `subagent`
 

@@ -264,8 +264,7 @@ The real result then arrives as a new turn carrying
 `<background-result kind="tool" id="host-N" state="completed" tool="<tool>">…</background-result>`, or one of the other
 states a call can end in: `error`, `rejected` for a decline, and `cancelled` for a call the user stopped.
 OpenCode runs one step at a time, so a second bridged call while one is still running there is refused with a sentence
-naming the call that holds the step; the model is told to end its turn and call again once that result arrives. A
-command that outlasts OpenCode's own timeout is moved to the background there, and its result comes back the same way.
+naming the call that holds the step; the model is told to end its turn and call again once that result arrives.
 
 OpenCode's own permission rules and dock are the only approval layer. A policy `ask` on a bridged tool is answered by
 the user while the call waits, and per call. A declined ask returns `rejected by the user` to Vibe, and its turn
