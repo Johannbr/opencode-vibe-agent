@@ -13,7 +13,11 @@
 //     --prompt-file <file.md> --out <dir> [--port 4790] [--deadline-ms 600000] \
 //     [--work <dir>] [--instructions <file>] [--agent-instructions <text>] \
 //     [--host-tools off|auto|<name,name>] [--pass-env <NAME>] [--vibe-home <dir>] \
-//     [--claude-config-dir <dir>]
+//     [--claude-config-dir <dir>] [--tool-mode opencode|vibe] \
+//     [--permission default|allow|ask] [--answer once|always|reject,...] \
+//     [--answer-delay-ms <ms>] [--linger-ms <ms>] \
+//     [--second-prompt-file <file>] [--second-agent <name>] \
+//     [--second-agent-instructions <text>] [--compact-after-first] [--expect-token <text>]
 //
 // `hostTools` is deliberately not set in the generated config: the automatic list this
 // release ships is the thing under test. `--host-tools off` writes `[]` for the run that
@@ -21,6 +25,24 @@
 // <NAME>` re-admits one credential the env filter would otherwise drop, and only the names
 // given on the command line come back. `--child-model` defaults to the leg-C primary, so a
 // single-purpose run such as the instructions leg needs no child of its own.
+//
+// `--tool-mode` writes the plugin option `toolMode` and is left unset by default, so the
+// plugin's own default applies. `--permission ask` has OpenCode ask for `shell` and `edit`,
+// and every ask a listed session publishes is recorded. `--answer` replies to those asks in
+// the order the rig first observes them, each after `--answer-delay-ms` counted from that
+// observation (the asks are polled every 500 ms); asks past the list stay unanswered and are
+// recorded that way. `--linger-ms` keeps streaming after the parent turn ends, until
+// the window is over and no later turn is running, so a background result's wake turn lands
+// in the transcript instead of being cut off with the server. The run's own 240 s staleness
+// stop still bounds a quiet window.
+//
+// `--second-prompt-file` posts a second prompt in the same session once the first turn has
+// ended. `--second-agent` switches the session to that agent first; the agent is defined in
+// the run's own config with `--second-agent-instructions` as its system text and the session
+// model, so it still runs on this provider. `--compact-after-first` runs the host's own
+// `/compact` in between and waits for `compaction.observed`. `--expect-token` records whether
+// each final text carries the token. summary.json records both final texts, the agent each
+// prompt ran as, the terminal compaction notes, and the token's presence.
 //
 // Nothing is written into --plugin-root; the plugin is copied into the run directory, and
 // `<run>/tap/` is a wrapper package that imports the copy and tees the plugin's own
@@ -35,6 +57,7 @@ import os from "node:os"
 import net from "node:net"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { pendingPermissions, replyPermission } from "./permissions.mjs"
 
 const WIN = (value) => String(value).replaceAll("\\", "/")
 const ts = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "")
@@ -76,6 +99,9 @@ const ALLOWED_MODELS = {
 
 /** The id OpenCode's own config and agents are pinned to when the run does not set one. */
 const UTILITY_MODEL = "openrouter/baidu/ernie-5.5-flash-preview:free"
+
+/** What `--answer` may send for one ask, in OpenCode's own reply vocabulary. */
+const PERMISSION_REPLIES = ["once", "always", "reject"]
 
 class ModelBudgetRefused extends Error {
   constructor(message) {
@@ -164,6 +190,15 @@ function parseArgs(argv) {
       case "--agent-instructions": args.agentInstructions = next(); break
       case "--host-tools": args.hostTools = next(); break
       case "--permission": args.permission = next(); break
+      case "--tool-mode": args.toolMode = next(); break
+      case "--answer": args.answer = next(); break
+      case "--answer-delay-ms": args.answerDelayMs = Number(next()); break
+      case "--linger-ms": args.lingerMs = Number(next()); break
+      case "--second-prompt-file": args.secondPromptFile = next(); break
+      case "--second-agent": args.secondAgent = next(); break
+      case "--second-agent-instructions": args.secondAgentInstructions = next(); break
+      case "--compact-after-first": args.compactAfterFirst = true; break
+      case "--expect-token": args.expectToken = next(); break
       case "--vibe-home": args.vibeHome = next(); break
       case "--claude-config-dir": args.claudeConfigDir = next(); break
       default: throw new Error(`unknown flag: ${flag}`)
@@ -316,6 +351,16 @@ function pluginNotes(text) {
     .filter((line) => line.includes("[vibe-agent]"))
 }
 
+/** How many turns each session has ended, from those notes: a wake turn is one more. */
+function turnEnds(text) {
+  const counts = {}
+  for (const line of pluginNotes(text)) {
+    const ended = /turn\.ended \{"sessionID":"([^"]+)"/.exec(line)
+    if (ended !== null) counts[ended[1]] = (counts[ended[1]] ?? 0) + 1
+  }
+  return counts
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   const required = ["pluginRoot", "vibeAcp", "opencode", "model", "promptFile", "out"]
@@ -338,7 +383,33 @@ async function main() {
   if (Array.isArray(hostTools) && hostTools.some((name) => name.includes("/") || name.includes("#"))) {
     throw new Error("a host tool name may not contain a slash or a hash")
   }
+  if (args.toolMode !== undefined && args.toolMode !== "opencode" && args.toolMode !== "vibe") {
+    throw new Error('--tool-mode is "opencode" or "vibe"')
+  }
+  if (args.permission !== undefined && !["default", "allow", "ask"].includes(args.permission)) {
+    throw new Error('--permission is "default", "allow" or "ask"')
+  }
+  const answers = (args.answer ?? "")
+    .split(",")
+    .map((reply) => reply.trim())
+    .filter((reply) => reply.length > 0)
+  for (const reply of answers) {
+    if (!PERMISSION_REPLIES.includes(reply)) throw new Error(`--answer "${reply}" is not one of ${PERMISSION_REPLIES.join(", ")}`)
+  }
+  const numberOr0 = (value, flag) => {
+    if (value === undefined) return 0
+    if (!Number.isFinite(value) || value < 0) throw new Error(`${flag} is a non-negative number of milliseconds`)
+    return value
+  }
+  const answerDelayMs = numberOr0(args.answerDelayMs, "--answer-delay-ms")
+  const lingerMs = numberOr0(args.lingerMs, "--linger-ms")
   const deadlineMs = args.deadlineMs ?? 600000
+  // The second prompt is what drives the extra turn; the agent and the compaction hang off it.
+  if (args.secondPromptFile === undefined) {
+    if (args.secondAgent !== undefined) throw new Error("--second-agent needs --second-prompt-file")
+    if (args.secondAgentInstructions !== undefined) throw new Error("--second-agent-instructions needs --second-agent")
+    if (args.compactAfterFirst) throw new Error("--compact-after-first needs --second-prompt-file")
+  }
 
   const pluginRoot = WIN(path.resolve(args.pluginRoot))
   const opencodeExe = WIN(path.resolve(args.opencode))
@@ -348,6 +419,7 @@ async function main() {
     if (!fs.existsSync(file)) throw new Error(`${label} not found: ${file}`)
   }
   const prompt = fs.readFileSync(path.resolve(args.promptFile), "utf8")
+  const secondPrompt = args.secondPromptFile === undefined ? undefined : fs.readFileSync(path.resolve(args.secondPromptFile), "utf8")
   const operatorHome = WIN(process.env.USERPROFILE ?? process.env.HOME ?? os.homedir())
   const vibeHome = WIN(args.vibeHome ?? path.join(operatorHome, ".vibe"))
 
@@ -391,20 +463,23 @@ async function main() {
 
   const xdg = path.join(runDir, "xdg")
   const configFile = path.join(xdg, "config", "opencode", "opencode.json")
-  // No `hostTools`: the automatic list is the thing under test. Every model OpenCode could
-  // pick by itself is pinned to an allowed id, so nothing falls back to the owner's default.
+  // The plugin's own options, built the way live-drive.mjs builds them. By default no
+  // `hostTools`: the automatic list is the thing under test. `--tool-mode` writes `toolMode`;
+  // unset is the plugin's default. Every model OpenCode could pick by itself is pinned to an
+  // allowed id, so nothing falls back to the owner's default.
+  const pluginOptions = { binary: vibeAcp, bridgeBinary }
+  if (hostTools !== undefined) pluginOptions.hostTools = hostTools
+  if (args.toolMode !== undefined) pluginOptions.toolMode = args.toolMode
+  // The mid-session switch target: its own system text, but the session's model, so the second
+  // prompt still routes to this provider. An absent agent is an absent key, not an empty entry.
+  const secondAgentConfig = {}
+  if (args.secondAgent !== undefined) {
+    secondAgentConfig[args.secondAgent] = { model: modelRef(sessionModel) }
+    if (args.secondAgentInstructions !== undefined) secondAgentConfig[args.secondAgent].system = args.secondAgentInstructions
+  }
   writeJson(configFile, {
     model: modelRef(sessionModel),
-    plugins: [
-      {
-        package: WIN(tapDir),
-        options: {
-          binary: vibeAcp,
-          bridgeBinary,
-          ...(hostTools === undefined ? {} : { hostTools }),
-        },
-      },
-    ],
+    plugins: [{ package: WIN(tapDir), options: pluginOptions }],
     providers: {
       // The owner's configuration defines this model id; without the declaration the
       // provider publishes none and leg A's child cannot be selected.
@@ -420,21 +495,29 @@ async function main() {
       // The agent's own instructions sit last in OpenCode's system prompt, after the
       // repository instructions: the ordering the de-dup must not truncate.
       build: { model: modelRef(sessionModel), ...(args.agentInstructions === undefined ? {} : { system: args.agentInstructions }) },
+      ...secondAgentConfig,
       plan: { model: UTILITY_MODEL },
       explore: { model: UTILITY_MODEL },
     },
     // `--permission default` is the run that observes what OpenCode's own policy does with a
     // bridged call when nothing allows it: the drawing board has no rule, so the answer is
-    // whatever this build asks by default. Every bridged tool this scenario exercises is
-    // allowed explicitly, because a policy `ask` on a bridged tool is the one thing an
-    // unattended run cannot answer: the plugin rejects it as published and the park fails
-    // (ARCHITECTURE §4.6), which would measure the policy instead of the scenario.
+    // whatever this build asks by default. `--permission ask` publishes an ask for `shell` and
+    // `edit`, which a run answers with `--answer`. In `toolMode: "opencode"` a bridged call's
+    // ask reaches OpenCode's own permission surface and asking is a usable policy; under
+    // `toolMode: "vibe"` the plugin rejects it and the park fails (ARCHITECTURE §4.6), so
+    // every other run allows the bridged tools explicitly.
     ...(args.permission === "default"
       ? {}
       : {
           permissions: [
             { action: "subagent", resource: "general", effect: "allow" },
             { action: "skill", resource: "*", effect: "allow" },
+            ...(args.permission === "ask"
+              ? [
+                  { action: "shell", resource: "*", effect: "ask" },
+                  { action: "edit", resource: "*", effect: "ask" },
+                ]
+              : []),
           ],
         }),
   })
@@ -535,6 +618,23 @@ async function main() {
   let modelSet = null
   let stuck = false
   let stopReason = null
+  // `--answer` and `--linger-ms` state: written into summary.json from the finally block.
+  const asks = []
+  const askSessions = new Set()
+  const askRouteStatus = new Map()
+  let answerTimer
+  let lingerFrom = 0
+  // `--second-prompt-file` state. `secondBaseline` is the parent's turn.ended count at the
+  // moment the second prompt was posted; the first turn's note is already in the tap, so only
+  // a later count says the second turn ended. `prompts` and `compact` go into summary.json.
+  const prompts = []
+  let compact = null
+  let secondPosted = null
+  let secondBaseline = null
+  let secondFailed = false
+  let secondKnown = new Set()
+  let secondIdle = 0
+  let secondRecorded = false
 
   try {
     let healthy = false
@@ -562,6 +662,54 @@ async function main() {
     }
     if (!parentId) throw new Error(`could not create a session after ${attempt} attempts (see ${serveLog})`)
     whisper(`parent session ${parentId}`)
+
+    // `--answer` and `--permission ask`: every ask the sessions the run lists publish, answered
+    // in the order the rig first observes them, each after the delay measured from that
+    // observation. Polled off the main loop because an ask can arrive while the run is still
+    // waiting for activation or the catalogue.
+    askSessions.add(parentId)
+    if (answers.length > 0 || args.permission === "ask") {
+      let answering = false
+      answerTimer = setInterval(async () => {
+        if (answering) return
+        answering = true
+        try {
+          for (const sessionID of askSessions) {
+            const listed = await pendingPermissions(api, sessionID)
+            // A dead route is not "no asks": said once per status, not once per 500 ms.
+            if (askRouteStatus.get(sessionID) !== listed.status) {
+              if (listed.status !== 200) whisper(`permission list for ${sessionID}: status ${listed.status}`)
+              askRouteStatus.set(sessionID, listed.status)
+            }
+            if (listed.status !== 200) continue
+            for (const request of listed.asks) {
+              const requestID = request.id ?? request.requestID
+              let ask = asks.find((entry) => entry.sessionID === sessionID && entry.requestID === requestID)
+              if (ask === undefined) {
+                ask = { sessionID, requestID, action: request.action, resources: request.resources, askedAt: now(), answeredAt: null, reply: null, status: null }
+                asks.push(ask)
+                whisper(`ask ${requestID} in ${sessionID} ${request.action} ${JSON.stringify(request.resources)}`)
+              }
+              if (ask.reply !== null) continue
+              const reply = answers[asks.indexOf(ask)]
+              if (reply === undefined || Date.now() - Date.parse(ask.askedAt) < answerDelayMs) continue
+              const answered = await replyPermission(api, sessionID, requestID, reply)
+              ask.status = answered.status
+              // Only a 2xx is an answer: anything else stays open and is retried next tick.
+              if (answered.status >= 200 && answered.status < 300) {
+                ask.reply = reply
+                ask.answeredAt = now()
+              }
+              whisper(`ask ${requestID} answered ${reply} -> ${answered.status}`)
+            }
+          }
+        } catch {
+          /* the next tick retries */
+        } finally {
+          answering = false
+        }
+      }, 500)
+    }
 
     // OpenCode loads a plugin when the directory first needs it, and a session alone does not:
     // the load happens on the first prompt (measured on 2.4.3). So the prompt is posted first,
@@ -615,6 +763,83 @@ async function main() {
     let lastRepostAt = Date.now()
     const announced = new Set()
     const parentMessages = async () => (await api("GET", `/session/${parentId}/message`)).json?.data ?? []
+    // How a turn's final text is read back, and what summary.json keeps about each prompt.
+    const messageId = (message) => message?.info?.id ?? message?.id
+    const messageText = (message) => {
+      let text = ""
+      for (const part of message?.parts ?? message?.content ?? []) {
+        if (part?.type !== "text" || part.text === undefined || part.text === null) continue
+        text += (text.length === 0 ? "" : "\n") + String(part.text)
+      }
+      return text.trim()
+    }
+    const knownMessageIDs = (messages) => new Set(messages.map(messageId).filter((id) => id !== undefined))
+    const finalText = (messages, known) => {
+      const fresh = messages.filter((message) => (message?.type ?? message?.role) === "assistant" && !known.has(messageId(message)))
+      for (let index = fresh.length - 1; index >= 0; index -= 1) {
+        const text = messageText(fresh[index])
+        if (text.length > 0) return text
+      }
+      return null
+    }
+    const sessionAgent = async () => (await api("GET", `/session/${parentId}`)).json?.data?.agent ?? null
+    const countNotes = (needle) => pluginNotes(tapText()).filter((line) => line.includes(needle)).length
+    const recordPrompt = (which, requestedAgent, agent, text) => {
+      const present = args.expectToken === undefined || text === null ? null : text.includes(args.expectToken)
+      prompts.push({ which, requestedAgent, agent, text, expectToken: args.expectToken ?? null, tokenPresent: present })
+      whisper(
+        `prompt ${which}: agent ${agent ?? "?"}${requestedAgent === null ? "" : ` (requested ${requestedAgent})`}, ` +
+          `${text === null ? "no final text" : `${text.length} chars`}, token ${present === null ? "not checked" : present}`,
+      )
+    }
+    let firstRecorded = false
+    const recordFirst = async (messages) => {
+      if (firstRecorded) return
+      firstRecorded = true
+      recordPrompt("first", null, await sessionAgent(), finalText(messages, new Set()))
+    }
+    // `--second-prompt-file`: the host's own `/compact` first when asked, then the agent switch,
+    // then the second prompt. The baseline is taken after the post because compaction and the
+    // switch can end turns of their own.
+    const secondPhase = async () => {
+      if (args.compactAfterFirst) {
+        const before = countNotes("compaction.observed")
+        const sent = await api("POST", `/session/${parentId}/compact`, {})
+        const began = Date.now()
+        while (countNotes("compaction.observed") <= before && Date.now() - began < 300000 && Date.now() < deadline) {
+          await sleep(1000)
+        }
+        // The checkpoint the host wraps the next request with lands just after it.
+        await sleep(3000)
+        const after = countNotes("compaction.observed")
+        compact = {
+          requested: true,
+          status: sent.status,
+          observedBefore: before,
+          observedAfter: after,
+          notes: pluginNotes(tapText()).filter((line) => line.includes("compaction.observed") || line.includes("session.compacted")),
+        }
+        whisper(`/compact ${sent.status}; checkpoints ${before} -> ${after}`)
+        if (Date.now() >= deadline) {
+          whisper("the /compact wait hit the deadline; no second prompt")
+          return
+        }
+      }
+      let switchStatus = null
+      if (args.secondAgent !== undefined) {
+        const switched = await api("POST", `/session/${parentId}/agent`, { agent: args.secondAgent })
+        switchStatus = switched.status
+        whisper(`agent switch to ${args.secondAgent}: ${switched.status}`)
+      }
+      secondKnown = knownMessageIDs(await parentMessages())
+      const sent = await api("POST", `/session/${parentId}/prompt`, { text: secondPrompt }, Math.max(60000, deadlineMs - 20000))
+      secondBaseline = turnEnds(tapText())[parentId] ?? 0
+      // A refused post will never end a turn; the end check must not wait for a count that
+      // cannot arrive, so it is already satisfied and the run stops with the text missing.
+      secondFailed = sent.status < 200 || sent.status >= 300
+      secondPosted = { requestedAgent: args.secondAgent ?? null, switchStatus, status: sent.status }
+      whisper(`second prompt: status ${sent.status}`)
+    }
     // Vibe 3.2.0 can park the parent on its own `self.wait` after the child has already
     // answered (known bug, fixed separately). A run must not sit idle on it: the turn is
     // recorded as stuck and stopped. Message parts live in the run's SQLite, not in the
@@ -691,6 +916,8 @@ async function main() {
       for (const session of sessions) {
         const sessionId = session?.id
         if (!sessionId) continue
+        // The answer poller follows every session the run lists, children included.
+        askSessions.add(sessionId)
         const model = modelOf(session)
         if (model !== undefined) observed.add(model)
         const messages = (await api("GET", `/session/${sessionId}/message`)).json?.data ?? []
@@ -729,11 +956,45 @@ async function main() {
         whisper(`${stopReason}; stopping the run`)
         break
       }
-      if (answered && turnEnded && !busy) {
+      if (secondBaseline !== null) {
+        // The second prompt's own turn. Only a count past the post's baseline counts, because
+        // the first turn's ended note is already in the tap.
+        if ((secondFailed || (turnEnds(tapText())[parentId] ?? 0) > secondBaseline) && !busy) {
+          secondIdle += 1
+          if (secondIdle >= 3) {
+            if (!secondRecorded) {
+              secondRecorded = true
+              recordPrompt("second", args.secondAgent ?? null, await sessionAgent(), finalText(parent, secondKnown))
+            }
+            if (lingerFrom === 0) lingerFrom = Date.now()
+            if (Date.now() - lingerFrom >= lingerMs) {
+              stopReason = "the second turn ended"
+              break
+            }
+          }
+        } else {
+          secondIdle = 0
+        }
+      } else if (answered && turnEnded && !busy) {
         idle += 1
         if (idle >= 3) {
-          stopReason = "the parent turn ended"
-          break
+          // A second prompt takes this turn's end as its cue; without one, the run stops here.
+          if (secondPrompt !== undefined) {
+            await recordFirst(parent)
+            await secondPhase()
+            idle = 0
+            lingerFrom = 0
+            continue
+          }
+          // `--linger-ms`: a background result arrives as a new turn after the parent's
+          // ended, so the run keeps watching until the window is over. A later turn that
+          // is still running holds the run open past it, and its end re-arms this check.
+          if (lingerFrom === 0) lingerFrom = Date.now()
+          if (Date.now() - lingerFrom >= lingerMs) {
+            await recordFirst(parent)
+            stopReason = "the parent turn ended"
+            break
+          }
         }
       } else {
         idle = 0
@@ -756,6 +1017,7 @@ async function main() {
     }
     whisper(`done (${stopReason ?? "deadline"}); transcript ${transcript}; serve log ${serveLog}`)
   } finally {
+    if (answerTimer !== undefined) clearInterval(answerTimer)
     kill()
     await sleep(1500)
     // Keep the artefacts readable after the server is gone, and say what the budget saw.
@@ -807,6 +1069,15 @@ async function main() {
       modelBudgetViolations: [...outside, ...levelViolations],
       stuckInSelfWait: stuck,
       stoppedBecause: stopReason,
+      toolMode: args.toolMode ?? null,
+      lingerMs,
+      parentTurnEndedAt: lingerFrom === 0 ? null : new Date(lingerFrom).toISOString(),
+      turnEnds: turnEnds(tapText()),
+      expectedToken: args.expectToken ?? null,
+      prompts,
+      secondPrompt: secondPosted,
+      compaction: compact,
+      permissions: asks,
       sessions: sessionsSeen.map((session) => ({
         id: session?.id,
         title: session?.title,

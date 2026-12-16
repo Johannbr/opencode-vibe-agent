@@ -22,12 +22,14 @@ import {
   type RunInput,
   type SessionOptions,
   type SessionStore,
+  type SyntheticMessage,
+  type SyntheticSurface,
 } from "../../src/acp/sessions.ts"
 import type { Assert, AssertRequest } from "../../src/acp/permission.ts"
 import type { FormBridge, FormSource } from "../../src/acp/forms.ts"
 import { toolSpecs } from "../../src/model/language-model.ts"
 import { make as converter, type TurnEvent } from "../../src/model/convert.ts"
-import type { SessionKind } from "../../src/config.ts"
+import { toolModeEnv, type SessionKind, type ToolMode } from "../../src/config.ts"
 import type { SpawnSeam } from "../../src/runtime/process.ts"
 import type { NoticeLevel } from "../../src/notices.ts"
 
@@ -192,12 +194,32 @@ export interface HarnessOptions {
    * non-empty array is an allowlist.
    */
   readonly hostTools?: readonly string[]
+  /**
+   * The tool set this case's sessions run with (ARCHITECTURE §4.6). Absent is `"vibe"`: every
+   * case before 0.5.0 described Vibe's own tools, and a case that describes the 0.5.0 default
+   * says `"opencode"` itself, so no case changes meaning by accident.
+   */
+  readonly toolMode?: ToolMode
+  /**
+   * The cause activation would report for a bridge it cannot use, handed through as `Sessions`
+   * receives it — the shape a `"opencode"` mode whose listener failed to bind has.
+   */
+  readonly bridgeUnavailable?: string
   /** The runtime that runs the bridge script; defaults to this process's own. */
   readonly bridgeBinary?: string
+  /**
+   * The script the bridge runs; defaults to the package's own. A case that needs a bridge which
+   * binds and never answers points this at a file that is not there.
+   */
+  readonly bridgeScript?: string
   /** A fixed endpoint name, so a test can occupy the path first. Absent means random. */
   readonly bridgeName?: string
   /** The host's pending-permission surface, for the unattended-ask path. */
   readonly permissionWatch?: PermissionWatch
+  /** The host's synthetic inbox surface, for the hybrid park's late results (§4.6). */
+  readonly synthetic?: SyntheticSurface
+  /** How long a bridged call waits for its result before it is backgrounded (§4.6). */
+  readonly backgroundAfterMs?: number
   /**
    * OpenCode's form surface; absent leaves elicitation off and `question` bridged. A
    * bridge is wrapped into a source that answers with it; a source is used as given,
@@ -299,6 +321,20 @@ export class MemoryPermissionWatch implements PermissionWatch {
   }
 }
 
+/**
+ * A synthetic inbox surface a test controls, as `ctx.session.synthetic` would be: every
+ * admitted item is recorded, so a case asserts the exact text and metadata that were posted.
+ * `fail` makes the host refuse, which is the shape a session that is gone leaves behind.
+ */
+export class MemorySynthetic {
+  readonly calls: SyntheticMessage[] = []
+  fail?: string
+  readonly synthetic: SyntheticSurface = async (message) => {
+    if (this.fail !== undefined) throw new Error(this.fail)
+    this.calls.push(message)
+  }
+}
+
 export function harness(script: unknown, options: HarnessOptions = {}): Harness {
   const dir = mkdtempSync(join(tmpdir(), "vibe-adapter-"))
   const scriptPath = join(dir, "script.json")
@@ -313,14 +349,20 @@ export function harness(script: unknown, options: HarnessOptions = {}): Harness 
   // Every refusal this part reports, in the shape the plugin's notifier is handed: the level,
   // the sentence a surface shows, and the line override when there is one.
   const notified: Notified[] = []
-  // The user's own environment, plus the one variable the scrub must drop.
-  const env: NodeJS.ProcessEnv = options.env ?? {
-    ...process.env,
-    MISTRAL_API_KEY: "synthetic-not-a-real-key",
-  }
+  // The user's own environment, plus the one variable the scrub must drop — and, in
+  // `"opencode"` mode, the levers activation would add, so a case can read what the child got
+  // (ARCHITECTURE §4.6). A case that passes `env` is read as written.
+  const env: NodeJS.ProcessEnv =
+    options.env ??
+    toolModeEnv(options.toolMode ?? "vibe", {
+      ...process.env,
+      MISTRAL_API_KEY: "synthetic-not-a-real-key",
+    })
   // `[]` means automatic: a bridge is attached and advertises what the request carried.
   const hostTools = options.hostTools === undefined ? undefined : options.hostTools
   const sessions = new Sessions({
+    toolMode: options.toolMode ?? "vibe",
+    bridgeUnavailable: options.bridgeUnavailable,
     launcher: {
       binary: process.execPath,
       args: [AGENT, scriptPath, logPath, dir],
@@ -342,11 +384,13 @@ export function harness(script: unknown, options: HarnessOptions = {}): Harness 
       : {
           bridge: {
             binary: options.bridgeBinary ?? process.execPath,
-            script: BRIDGE_SCRIPT,
+            script: options.bridgeScript ?? BRIDGE_SCRIPT,
             ...(options.bridgeName === undefined ? undefined : { name: options.bridgeName }),
           },
         }),
     ...(options.permissionWatch === undefined ? undefined : { permissionWatch: options.permissionWatch }),
+    ...(options.synthetic === undefined ? undefined : { synthetic: options.synthetic }),
+    ...(options.backgroundAfterMs === undefined ? undefined : { backgroundAfterMs: options.backgroundAfterMs }),
     ...(options.forms === undefined ? undefined : { forms: formSourceOf(options.forms) }),
     ...(options.elicitationTimeoutMs === undefined ? undefined : { elicitationTimeoutMs: options.elicitationTimeoutMs }),
     ...(options.allowPayg === undefined ? undefined : { allowPayg: options.allowPayg }),

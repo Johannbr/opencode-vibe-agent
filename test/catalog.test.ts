@@ -155,8 +155,20 @@ describe("A2 discovery", () => {
     expect(env.MISTRAL_API_KEY).toBeNull()
     // The user's own home is kept: this provider writes no configuration.
     expect(env.VIBE_HOME).toBe("set")
-    // Nothing else about the environment is ever recorded.
-    expect(Object.keys(env).sort()).toEqual(["MISTRAL_API_KEY", "PATH", "VIBE_HOME"])
+    // Nothing else about the environment is ever recorded: the fake's fixed list, and this
+    // environment sets none of the six `toolMode` levers (ARCHITECTURE §4.6).
+    expect(Object.keys(env).sort()).toEqual([
+      "MISTRAL_API_KEY",
+      "PATH",
+      "VIBE_DISABLED_SKILLS",
+      "VIBE_DISABLED_TOOLS",
+      "VIBE_ENABLED_TOOLS",
+      "VIBE_ENABLE_BACKGROUND_PROCESSES",
+      "VIBE_ENABLE_CONNECTORS",
+      "VIBE_ENABLE_SUBAGENTS",
+      "VIBE_HOME",
+    ])
+    expect(env.VIBE_ENABLED_TOOLS).toBeNull()
   })
 
   test.skipIf(process.platform !== "win32")("a child that cannot be contained is refused", async () => {

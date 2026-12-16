@@ -222,13 +222,18 @@ export function countsFromUpdate(update: Update): Counts | undefined {
 
 /**
  * `usage_update.used`: Vibe's own measurement of its newest model call, which is
- * that call's input plus its output
- * (`vibe/app_server/_unified_harness_backend_adapter.py:19252-19261`). Vibe
- * states there that the cumulative counters are not a substitute, because they
- * "count every call's prompt and climb past the window on its own".
+ * that call's input plus its output (`_context_tokens`,
+ * `vibe/app_server/_unified_harness_backend_adapter.py:31131-31140`, sent as
+ * `stats.context_tokens` at `vibe/acp/agent.py:2336`). The docstring there says the
+ * cumulative counters are no substitute, because they "count every call's prompt and
+ * climb past the window on its own".
  *
- * `0` is Vibe reporting no measured call — `_snapshot_stats` maps an unmeasured
- * context to zero — so it is not an empty context and never anchors a split.
+ * `0` means no measured call, and 3.2.3 reaches it two ways: `session/new` and `session/load`
+ * answer a session that has measured nothing with zero (`_snapshot_stats`, same file, 31143-31154,
+ * sent from `vibe/acp/agent.py:833,879`), and a compaction resets the reading to zero
+ * (`vibe/app_server/_session_api_session.py:826-830`). A mid-session snapshot that measured no
+ * call is not a third: it holds the last reading instead of zeroing it (`_advance_stats`, same
+ * file, 29164-29181). A zero is therefore never an empty context and never anchors a split.
  */
 export function contextFromUpdate(update: Update): number | undefined {
   const used = number(update.used)

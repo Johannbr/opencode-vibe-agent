@@ -1,9 +1,10 @@
 # opencode-vibe-agent
 
 An OpenCode V2 provider plugin (`vibe-agent`) that runs Mistral's official Vibe runtime, `vibe-acp`, over ACP. Vibe
-keeps its own agent loop and native tools, skills, MCP servers and `AGENTS.md` handling; the plugin provides only the
-integration OpenCode cannot do itself: provider registration, model and reasoning-effort discovery, permission relay,
-stream conversion, and process containment.
+keeps its own agent loop and `AGENTS.md` handling; in `toolMode: "vibe"` it also keeps its own tools, skills and MCP
+servers, while the default `"opencode"` mode switches those off and bridges every OpenCode tool into its loop. The
+plugin provides only the integration OpenCode cannot do itself: provider registration, model and reasoning-effort
+discovery, permission relay, stream conversion, the host-tool bridge, and process containment.
 
 This file is the rule set for contributors and coding agents. [CONTRIBUTING.md](CONTRIBUTING.md) is the human-facing
 guide and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the design contract. Both outrank this file; when they change,
@@ -46,7 +47,7 @@ Vibe is installed and authenticated separately, and the plugin never downloads i
 uv tool install mistral-vibe     # or: uv tool upgrade mistral-vibe
 ```
 
-The 0.4.6 line requires `vibe-acp` 3.2.2 or newer. It resolves the binary from the plugin's `binary` option,
+The 0.5.0 line requires `vibe-acp` 3.2.2 or newer. It resolves the binary from the plugin's `binary` option,
 `VIBE_ACP_PATH`, the absolute entries of `PATH`, or the `uv` tool directory, instead of T3 Code's managed copy.
 
 The test suite needs none of that: no Vibe, no account, no network, no model call.
@@ -101,11 +102,12 @@ test describes, change the test in the same commit and say why in the message.
 - Fail closed only where the design requires it: credentials and billing (§5) and containment (§3.5). Everywhere else a
   soft failure with an explanation is the intended behaviour (§2.4).
 - Refusals cross the MCP boundary as `isError` results, never as JSON-RPC errors (§4.6).
-- No deadline in this plugin bounds a parked host-tool call. Vibe's fixed 60 s MCP bound is the only clock, and
-  abandonment fails the park closed (§4.6).
+- In `"vibe"` mode no deadline in this plugin bounds a parked host-tool call: Vibe's fixed 60 s MCP bound is the only
+  clock, and abandonment fails the park closed. In `"opencode"` mode a call with no result at 45 s is answered as still
+  running in OpenCode and its real result arrives as a wake — that answer ends Vibe's turn, never the call (§4.6).
 - The plugin never downloads anything, including Vibe itself (§3, README).
-- Nothing is presented as enforced that is not enforced. Operations Vibe performs without asking never reach OpenCode's
-  permission rules, and the README says so at setup (§4.3).
+- Nothing is presented as enforced that is not enforced. In `"vibe"` mode, operations Vibe performs without asking never
+  reach OpenCode's permission rules, and the README says so at setup (§4.3, §4.6).
 
 ## Commits
 

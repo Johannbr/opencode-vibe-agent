@@ -32,6 +32,28 @@ It refuses to start unless `--model` and `--child-model` are in its `ALLOWED_MOD
 is the owner's model budget for live runs. It writes `plugin-stderr.log` by importing the plugin
 copy through a tap wrapper, because `opencode serve` does not forward a plugin's console output.
 
+| Flag | Effect |
+|---|---|
+| `--tool-mode opencode\|vibe` | writes the plugin option `toolMode`; unset leaves the plugin default |
+| `--permission ask` | OpenCode asks for `shell` and `edit`; `--permission default` leaves its own policy alone |
+| `--answer once,always,reject` | answers the asks of every session the run lists, in the order the rig first observes them, each after `--answer-delay-ms` (default 0) counted from that observation; asks past the list stay unanswered |
+| `--linger-ms <ms>` | keeps streaming after the parent turn ends, so a wake turn is captured |
+| `--second-prompt-file <file>` | posts a second prompt in the same session once the first turn has ended |
+| `--second-agent <name>` | switches the session to that agent before the second prompt; the run config defines it with the session's model |
+| `--second-agent-instructions <text>` | that agent's `system` text |
+| `--compact-after-first` | runs the host's own `/compact` between the two turns and waits for `compaction.observed` |
+| `--expect-token <text>` | records, per final text, whether the token is present |
+
+The two-turn flags cover the mid-session agent switch and the compaction check. `summary.json`
+records `prompts` with each prompt's requested and observed agent, its final text and
+`tokenPresent`; `secondPrompt` with the post and agent-switch statuses; and `compaction` with the
+`/compact` status, the `compaction.observed` counts either side and the matching terminal notes.
+
+The asks and their answers land in `summary.json` (`permissions`), each with its session, tool and
+resources, `askedAt` (when the rig's 500 ms poll first saw it; the delay counts from there) and
+`answeredAt`/`reply` once a reply was accepted. An ask is recorded with `--permission ask` even
+without `--answer`. `turnEnds` counts the turns the plugin reported per session.
+
 Budget one delegation prompt plus the wake turns it provokes. Do not retry with a second prompt.
 
 Traps already encoded here, do not undo them: the wake-prompt census snapshots each prompt at first observation

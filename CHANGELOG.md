@@ -4,6 +4,87 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] — 2026-12-17
+
+### Changed
+
+- **Vibe's own tools are off by default.** The new `toolMode` option defaults to `"opencode"`: every tool a turn calls
+  is one of OpenCode's, bridged into Vibe's loop as an `mcp_opencode_host.*` tool, so OpenCode's renderers, permission
+  rules, question dock, background jobs and subagents apply to what the model does. Vibe's own tools stay registered and
+  are denied per call; a native call that runs anyway stops the turn. **An install with no `toolMode` switches on
+  upgrade**; `"toolMode": "vibe"` (the plugin option, or the key in `vibe-agent.json`) restores the 0.4.6 tool set.
+- **`"opencode"` mode takes the tools from your Vibe home out of the session.** Six environment levers on the
+  `vibe-acp` child switch off Vibe's own tools, skills, subagents, background processes and connectors, and its
+  catalogue filter keeps only the bridge, so the session's tools are the ones OpenCode passed that request. The MCP
+  servers you configured in Vibe's own home are not switched off by any of those levers — they still start and connect,
+  because `VIBE_ENABLE_MCP` is never set to `false` (it would remove the bridge) — and only their tools are withheld; a
+  server that fails to connect still reports it. The connectors and skills you configured there do not load.
+- **`"vibe"` mode bridges `glob`, and `list` when the host offers it.** Vibe has no equivalent for either, so with
+  `hostTools` at its default a host's `glob` is advertised, as is a tool named `list`. OpenCode 2.5.1 has no such tool
+  — the c6 live run bridged `glob, question, skill, subagent, execute` — so the name is inert until a host provides it.
+  Nothing else about that mode's tool set changed; `hostTools` is still on there and an explicit list is still an
+  allowlist.
+- **An explicit `hostTools` list is the whole tool set under the new default.** With no `toolMode` set, a list written to
+  add a tool to Vibe's own now narrows the session instead: a tool it does not name cannot be called at all, so a 0.4.x
+  list silently removes `read`, `shell` and the rest. Activation says so in one warning and names `"toolMode": "vibe"`
+  as the way to keep 0.4.x behaviour.
+- **A `hostTools` value the mode cannot use is one warning, not a failed activation.** A name that Vibe already has (in
+  `"vibe"` mode), an entry that is not a string, or a value that is not an array is reported and the key is read as
+  absent, so the rest of the plugin still activates.
+- **The seed's note names the bridged tool for each Vibe builtin, and the forwarded skill catalogue names the bridged
+  loader.** An `"opencode"` session runs none of Vibe's tools, but the note named only the bridged set and forwarded
+  OpenCode's `<available_skills>` catalogue untouched: its sentences and its "use the `skill` tool" wording pointed at
+  a tool that child does not have, and a model reaching for `bash`, `read_file` or `skill` was never told the call it
+  could make instead. The note now maps each builtin the request offers a replacement for to that bridged tool, and
+  says Vibe's own tools do not exist there; under `<available_skills>` and in the catalogue's own wording, the loader
+  is named from the same bridge prefix, so a renamed bridge cannot leave text naming a tool that does not exist.
+  `"vibe"` mode forwards the block untouched.
+- **`shell` carries no timeout advice from this plugin.** The model reads OpenCode's own description: the call runs in
+  the foreground under OpenCode's timeout, and OpenCode moves it to the background on its own terms, so the seed no
+  longer asks for a `timeout` below 45000 ms.
+
+### Added
+
+- **`toolMode` option and settings key.** `"opencode"` or `"vibe"`, read from either place, with the file winning. One
+  `vibe-acp` child serves one mode, and there is no fallback: a mode that cannot serve a turn refuses it, naming the
+  cause (`hostTools` off, no JavaScript runtime for the bridge, or a bridge that never said hello after `session/new`)
+  and the other mode.
+- **A 45 s answer instead of a lost turn.** Vibe abandons a bridged MCP call 60.08 s after it starts, measured, and the
+  turn does not survive that. In `"opencode"` mode a call with no result 45 s in is answered as still running in
+  OpenCode, and its real result arrives later as one `<background-result kind="tool" id="host-N" …>` wake. An ask is
+  OpenCode's own, per call: a decline returns `rejected by the user` and Vibe's turn continues, and a call the user
+  stops leaves a `cancelled` result for the next prompt. Each bridged call costs one OpenCode request.
+- **Every synthetic background result wakes the session, in both modes.** A shell command OpenCode moved to the
+  background, a subagent, a code-mode job, a generated image or video all reach Vibe as the `<background-result …>`
+  message they are, where 0.4.6 delivered only a subagent's.
+- **The `<opencode-system>` block is sent again when it changes or after a compaction.** OpenCode applies the agent's
+  role and instructions on every request, so a session whose block changed — a different agent, different instructions,
+  a different skills catalogue, this plugin's own note naming a different set of tools — receives the current block
+  ahead of the user input, opened with `This block replaces the earlier one sent in this session.`. A compaction this
+  plugin performs, one it mirrors at the next turn, and Vibe's own (reported as its compaction checkpoint) all earn the
+  same re-send, because the context no longer holds the earlier copy. The tools the note names are sorted, so a host
+  that reorders them is not a change; the record is memory only, so a plugin restart sends one block and claims
+  nothing about replacing it.
+
+### Fixed
+
+- **A native Vibe call the runtime refused before running it no longer ends the turn.** The verdict read only
+  `tool_denied`, so a call that failed Vibe's own argument check — a disabled-mode `skill` whose name its catalogue does
+  not hold, which comes back as `invalid_tool_call` — was taken for a call that ran: the turn was fenced and the session
+  error blamed a configuration override that was not there. All three codes Vibe calls a refused call
+  (`tool_denied`, `invalid_tool_call`, `tool_arguments_contract_mismatch`) now leave one failed part and the turn
+  continues, as a model's wrong guess should.
+
+### Known limitations
+
+- In `"opencode"` mode, a model still reaches for one of Vibe's own tools about once a run. That call is refused
+  before it runs, leaves one failed part, and the turn continues with the bridged tool.
+- A runtime that sends no compaction checkpoint gives no notice of Vibe's own compaction, so the `<opencode-system>`
+  block is not re-sent after one.
+- In `"opencode"` mode, the `<available_skills>` rewrite matches OpenCode 2.5.1's `skill tool` wording. A host that
+  rewords it leaves the catalogue naming a tool the session does not have, and a call to Vibe's own `skill` costs one
+  failed part.
+
 ## [0.4.6] — 2026-12-15
 
 ### Fixed

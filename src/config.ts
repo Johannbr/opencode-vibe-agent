@@ -148,19 +148,123 @@ export const STORAGE_CATALOG = "models"
 export const STORAGE_SESSION = "session/"
 
 /**
+ * Which set of tools a session runs with (ARCHITECTURE §3.12, §4.6). `"opencode"` bridges every
+ * tool the host offers and switches Vibe's own off; `"vibe"` is the pre-0.5 set — Vibe's tools,
+ * plus the host tools Vibe has no equivalent for. One plugin instance runs one mode, chosen by
+ * the `toolMode` setting, and never falls back to the other.
+ */
+export type ToolMode = "opencode" | "vibe"
+
+/** Absent means `"opencode"`, the mode this build is written for. */
+export const DEFAULT_TOOL_MODE: ToolMode = "opencode"
+
+/**
+ * What a `toolMode` value may be: absent, which means the default, or one of the two modes.
+ * A type guard like `isPrestart`, so the call site decides what a wrong value costs.
+ */
+export function isToolMode(value: unknown): value is ToolMode | undefined {
+  return value === undefined || value === "opencode" || value === "vibe"
+}
+
+/**
+ * The Vibe tools `"opencode"` mode still lets the model call: its own discovery and
+ * programmatic routes, which have no OpenCode equivalent and are how the bridged tools are
+ * reached at all (the spike in `docs/spikes/0.5.0-native-mode.md`, Q1). The names are the
+ * exact `_meta.tool_name` values of a `tool_call`, a denial or a success alike, so anything
+ * else under that key is a tool this mode switched off. `self.sleep` and `self.wait` are
+ * absent on purpose: they only exist inside a `run_typescript` program, and Vibe never
+ * announces one as a call of its own.
+ */
+export const OPENCODE_META_TOOLS: ReadonlySet<string> = new Set(["search_tool_functions", "run_typescript"])
+
+/**
+ * The name of the private stdio MCP server that exposes the allowlisted host
+ * tools to Vibe. Vibe announces its tools as `mcp_<name>.<tool>` with the name
+ * sanitised, so this name fixes the wire prefix the permission relay matches.
+ */
+export const BRIDGE_SERVER = "opencode-host"
+
+/** That name as Vibe writes it, and the prefix it puts in front of every bridged tool. */
+const BRIDGE_NAME = BRIDGE_SERVER.replaceAll(/[^A-Za-z0-9_]/g, "_")
+export const BRIDGE_PREFIX = `mcp_${BRIDGE_NAME}`
+
+/**
+ * The child environment `"opencode"` mode sets on `vibe-acp` (the spike in
+ * `docs/spikes/0.5.0-native-mode.md`, Q1 and Q2): the six levers measured there, and nothing else.
+ * It is merged over the user's own environment, so their `VIBE_*` variables are left alone in
+ * `"vibe"` mode.
+ *
+ * `VIBE_ENABLE_MCP=false` is deliberately absent: it marks every resolved MCP server disabled,
+ * the session-declared bridge included, and that bridge is what this mode serves every tool
+ * through (Q2). The allowlist and the denylist are both required: an agent profile replaces
+ * `enabled_tools` while `disabled_tools` concatenates, so the denylist is the one that still
+ * holds when a profile is active (Q1). Vibe's own tool catalogue is empty with both lists, which
+ * is why the note tells the model the bridged names instead of steering it to Vibe's tools.
+ */
+export const OPENCODE_TOOL_ENV = {
+  VIBE_ENABLED_TOOLS: JSON.stringify([`${BRIDGE_NAME}_*`]),
+  VIBE_DISABLED_TOOLS: JSON.stringify([
+    "bash",
+    "git_bash",
+    "powershell",
+    "read_file",
+    "write_file",
+    "edit",
+    "grep",
+    "web_fetch",
+    "web_search",
+    "todo",
+    "task",
+    "skill",
+    "ask_user_question",
+    "process.start",
+    "process.output",
+    "process.list",
+    "process.stop",
+    "process.write",
+  ]),
+  VIBE_ENABLE_SUBAGENTS: "false",
+  VIBE_ENABLE_BACKGROUND_PROCESSES: "false",
+  VIBE_ENABLE_CONNECTORS: "false",
+  VIBE_DISABLED_SKILLS: JSON.stringify(["*"]),
+}
+
+/**
+ * The environment a `vibe-acp` child runs with in this mode. `"vibe"` mode gets the user's
+ * environment untouched: their own `VIBE_*` levers are theirs, and 0.4.6 never overrode one.
+ */
+export function toolModeEnv(mode: ToolMode, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return mode === "vibe" ? env : { ...env, ...OPENCODE_TOOL_ENV }
+}
+
+/**
+ * The one sentence a turn is refused with in `"opencode"` mode while the bridge cannot serve it:
+ * the mode has no tools without it, so the session says which cause, and names the way back that
+ * always works — the other mode, whose tools are Vibe's own and need no bridge.
+ */
+export function bridgeRefusal(cause: string): string {
+  return (
+    `vibe-agent: toolMode "opencode" needs the OpenCode tool bridge, which could not start (${cause}). ` +
+    'Set "toolMode": "vibe" (plugin option or vibe-agent.json) to use Vibe\'s own tools.'
+  )
+}
+
+/**
  * OpenCode tools whose capability Vibe already covers with its own built-ins, so
  * bridging them would only give the model two ways to do one thing: `bash` and `shell`
  * (Vibe's shell tools — OpenCode 2.4.3 names its shell tool `shell`, and `bash` stays
  * for older hosts), `read`/`write`/`edit` and `patch`/`multiedit`/`apply_patch`
- * (`read_file`, `write_file`, `edit`), `grep`/`glob`/`list` (`grep` and the shell —
- * Vibe has no separate glob or list tool), `webfetch`/`websearch` (`web_fetch`,
+ * (`read_file`, `write_file`, `edit`), `webfetch`/`websearch` (`web_fetch`,
  * `web_search`). Closed on purpose: this is the one list that decides what can never
- * be advertised, and OpenCode's `task` is in it because delegation is exposed as the
- * bridged `subagent` instead. `todowrite`, `question` and `skill` are deliberately
- * absent although Vibe has `todo`, `ask_user_question` and `skill`: OpenCode's
- * versions render in OpenCode's UI and read OpenCode's skill folders, so they are
- * advertised and the model is steered toward them. OpenCode's `execute` (Code Mode,
- * which runs JavaScript against a tool catalog) is absent too: Vibe has nothing like it.
+ * be advertised in `"vibe"` mode — `"opencode"` mode consults none of it — and
+ * OpenCode's `task` is in it because delegation is exposed as the bridged `subagent`
+ * instead. `glob` and `list` are absent because Vibe has no equivalent: its `grep` and
+ * its shell cover neither, so both are bridged in either mode. `todowrite`, `question`
+ * and `skill` are deliberately absent although Vibe has `todo`, `ask_user_question` and
+ * `skill`: OpenCode's versions render in OpenCode's UI and read OpenCode's skill folders,
+ * so they are advertised and the model is steered toward them. OpenCode's `execute`
+ * (Code Mode, which runs JavaScript against a tool catalog) is absent too: Vibe has
+ * nothing like it.
  */
 export const NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "bash",
@@ -172,33 +276,24 @@ export const NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "multiedit",
   "apply_patch",
   "grep",
-  "glob",
-  "list",
   "webfetch",
   "websearch",
   "task",
 ])
 
 /**
- * The leading sentence prefixed to the advertised description of a host tool, so the model
- * reads it before the host's own words, for either of two reasons: a capability Vibe also
- * has natively, where the host's version is the one to pick — OpenCode's `todowrite`,
- * `question` and `skill` render in the user's interface and read OpenCode's own skill
- * folders, while Vibe's `todo`, `ask_user_question` and `skill` act on none of that — or,
- * for `subagent`, a background child whose result the model cannot see inside its own turn:
- * OpenCode runs the child in the background and its result arrives as a new message only
- * after the turn ends, so the model must not wait or poll for it (live, it parked on its
- * native `self.wait` for up to 5 minutes).
+ * The leading sentence prefixed to the advertised description of a host tool in `"vibe"` mode,
+ * so the model reads it before the host's own words: a capability Vibe also has natively, where
+ * the host's version is the one to pick — OpenCode's `todowrite`, `question` and `skill` render in
+ * the user's interface and read OpenCode's own skill folders, while Vibe's `todo`,
+ * `ask_user_question` and `skill` act on none of that.
  *
- * `subagent` keeps one decision path: pass a model the user names exactly and call at once,
- * and look an id up only in the failure that says it is unavailable. Live, "when an id is
- * unclear ... look it up" sent a parent hunting for a `models` tool although every id it
- * needed was in the prompt. `models` is a CodeMode tool (`tool/plugin/opencode.ts:234`),
- * reachable only as `tools.opencode.models` inside `execute`; an unknown id fails with
- * `Model "<provider>/<id>" is not available.` (`tool/plugin/subagent.ts:88`).
+ * `"opencode"` mode keeps none of these: there is no second tool to choose between — Vibe's own
+ * are switched off by the child environment — so a sentence pointing at one would name a tool the
+ * model cannot call (`toolSteer`). `subagent` is the exception in both modes, because what it
+ * says is what makes a background child usable at all.
  *
- * Closed on purpose — a name absent here is advertised with the host's description
- * untouched.
+ * Closed on purpose — a name absent here is advertised with the host's description untouched.
  */
 export const TOOL_STEERS: Readonly<Record<string, string>> = {
   todowrite: "Use this instead of your built-in `todo` tool: it is shown in the user's OpenCode interface.",
@@ -207,29 +302,57 @@ export const TOOL_STEERS: Readonly<Record<string, string>> = {
   skill:
     "Use this instead of your built-in `skill` tool: it reads OpenCode's own registry, including every skill listed " +
     "in these instructions, so a skill your own list does not carry still loads here.",
-  subagent:
+}
+
+/**
+ * The `subagent` steer (ARCHITECTURE §4.6). One decision path: pass a model the user names exactly
+ * and call at once, and look an id up only in the failure that says it is unavailable. Live, "when
+ * an id is unclear ... look it up" sent a parent hunting for a `models` tool although every id it
+ * needed was in the prompt. `models` is a CodeMode tool (`tool/plugin/opencode.ts:234`), reachable
+ * only as `tools.opencode.models` inside `execute`; an unknown id fails with
+ * `Model "<provider>/<id>" is not available.` (`tool/plugin/subagent.ts:88`).
+ *
+ * Two clauses follow the mode, and only those: `"vibe"` mode leaves Vibe's own wait tool available,
+ * so the ban has to name it, and `"opencode"` mode bridges `execute` like every other tool, so the
+ * retry names the tool the model can call.
+ */
+function subagentSteer(mode: ToolMode): string {
+  const wait = mode === "vibe" ? ", including with your own wait tool" : ""
+  const execute = mode === "vibe" ? "`execute`" : `\`${BRIDGE_PREFIX}.execute\``
+  return (
     "The child runs in the background and its result arrives as a new message only after this turn ends. " +
-    "Do not wait or poll for it, including with your own wait tool: finish your remaining steps and end the turn. " +
+    `Do not wait or poll for it${wait}: finish your remaining steps and end the turn. ` +
     "Put a model the user names in `model` exactly as written (`provider/model` or `provider/model#variant`) and " +
     "call at once; leave `model` out when the user names none. A wrong id fails with " +
-    '`Model "<provider>/<id>" is not available.` and starts nothing; only then look the id up inside `execute` ' +
-    "with `await tools.opencode.models({ provider, query })`. `agent` takes a subagent, such as OpenCode's " +
-    "built-in `general` or `explore`; a primary agent fails.",
+    '`Model "<provider>/<id>" is not available.` and starts nothing; only then look the id up inside ' +
+    `${execute} with \`await tools.opencode.models({ provider, query })\`. \`agent\` takes a subagent, such as ` +
+    "OpenCode's built-in `general` or `explore`; a primary agent fails."
+  )
+}
+
+/** The steer one advertised tool's description opens with, when this mode has one for it. */
+export function toolSteer(name: string, mode: ToolMode): string | undefined {
+  if (name === "subagent") return subagentSteer(mode)
+  return mode === "vibe" ? TOOL_STEERS[name] : undefined
 }
 
 /**
  * What a `hostTools` option means (ARCHITECTURE §4.6): absent is the default, which
- * is on; `null` and `[]` are the explicit off switch; an array is an allowlist. A
- * name that Vibe already has natively can never be bridged, so naming one is a
- * configuration error and fails activation — a narrowing typo cannot be detected any
- * more now that the tool set comes from the host, and that is documented.
+ * is on; `null` and `[]` are the explicit off switch; an array is an allowlist. In
+ * `"vibe"` mode a name that Vibe already has natively can never be bridged, so naming
+ * one is refused here — a narrowing typo cannot be detected any more now that the tool
+ * set comes from the host, and that is documented. `"opencode"` mode bridges those names
+ * like every other one, so only a malformed value is refused there. The refusal is a
+ * throw so the rule lives in one place; activation reports it as one warning and reads the
+ * key as absent (§3.12), never as a failed start. The list itself is mode-independent,
+ * which is what lets one settings file be read before the mode that judges it.
  */
 export type HostToolsDecision =
   | { readonly mode: "default" }
   | { readonly mode: "off" }
   | { readonly mode: "allow"; readonly tools: readonly string[] }
 
-export function decideHostTools(value: unknown): HostToolsDecision {
+export function decideHostTools(value: unknown, mode: ToolMode): HostToolsDecision {
   if (value === undefined) return { mode: "default" }
   if (value === null) return { mode: "off" }
   if (!Array.isArray(value)) {
@@ -243,12 +366,14 @@ export function decideHostTools(value: unknown): HostToolsDecision {
     if (!tools.includes(entry)) tools.push(entry)
   }
   if (tools.length === 0) return { mode: "off" }
-  const native = tools.filter((tool) => NATIVE_TOOL_NAMES.has(tool))
-  if (native.length > 0) {
-    throw new Error(
-      `vibe-agent: ${native.map((tool) => JSON.stringify(tool)).join(", ")} in \`hostTools\` is never bridged: ` +
-        "Vibe already has a native tool for it, and the delegation tool you may mean is `subagent`",
-    )
+  if (mode === "vibe") {
+    const native = tools.filter((tool) => NATIVE_TOOL_NAMES.has(tool))
+    if (native.length > 0) {
+      throw new Error(
+        `vibe-agent: ${native.map((tool) => JSON.stringify(tool)).join(", ")} in \`hostTools\` is never bridged: ` +
+          "Vibe already has a native tool for it, and the delegation tool you may mean is `subagent`",
+      )
+    }
   }
   return { mode: "allow", tools }
 }
@@ -285,13 +410,6 @@ export function isContainment(value: unknown): value is "job" | "taskkill" | und
 export const CONTAINMENT_REFUSAL = 'vibe-agent: the `containment` plugin option must be "job" or "taskkill"'
 
 /**
- * The name of the private stdio MCP server that exposes the allowlisted host
- * tools to Vibe. Vibe announces its tools as `mcp_<name>.<tool>` with the name
- * sanitised, so this name fixes the wire prefix the permission relay matches.
- */
-export const BRIDGE_SERVER = "opencode-host"
-
-/**
  * Where the model is told it runs (ARCHITECTURE §4.6): the paragraph every seed's
  * `<opencode-system>` block opens with, bridge on or off. Live, a session that had never
  * been told OpenCode was its host answered "/usage isn't a command this session supports",
@@ -314,20 +432,71 @@ export const VIBE_IDENTITY =
  * — because nothing said the ids there load here. The skill is named only when it
  * registered: a pointer to a skill that would not load is worse than none.
  *
- * The bridge's own descriptions are the other half: a bridged tool carries a steer
- * (`TOOL_STEERS`) saying when it beats Vibe's own tool and what its call takes, so the note
- * points at that instead of repeating it.
+ * Two modes, two notes. `"vibe"` mode's tools are Vibe's, and the note says where to reach
+ * OpenCode's, one description at a time. `"opencode"` mode keeps Vibe's own tools registered but
+ * denied, so its note names the bridged tools that are the only ones a turn can use, maps each
+ * Vibe builtin a model is likely to reach for to the bridged tool that replaces it, and says
+ * the one thing a model cannot guess: a background result arrives as a message, never inside
+ * the turn. The names are the exact ones the bridge advertises, because a deferred tool the
+ * model does not already know is one it has no way to call.
  *
  * The prefix is derived from the server name, so a renamed bridge cannot leave the note
  * naming tools that do not exist.
  */
-export function bridgeNote(skill?: string): string {
-  const prefix = `mcp_${BRIDGE_SERVER.replaceAll(/[^A-Za-z0-9_]/g, "_")}`
+export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: string): string {
+  const prefix = BRIDGE_PREFIX
   const head =
-    `This block's tools and skills are OpenCode's: reach them through your ${prefix} tools, and read a bridged ` +
-    "tool's description before its first call."
+    mode === "vibe"
+      ? `This block's tools and skills are OpenCode's: reach them through your ${prefix} tools, and read a bridged ` +
+        "tool's description before its first call."
+      : opencodeHead(prefix, tools)
   if (skill === undefined) return head
   return `${head} Load a listed skill with ${prefix}.skill; read ${skill} before delegating, asking, or tracking todos.`
+}
+
+/**
+ * The bridged tool, and the Vibe builtins it replaces, in the order the note lists them. `shell`
+ * covers all three of Vibe's command tools; `process.*` stays unmapped because no bridged tool
+ * replaces it. Only an entry whose tool the request carried is named: a mapping to a tool this
+ * session lacks is one more name the model cannot call.
+ */
+const BUILTIN_EQUIVALENTS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["shell", ["bash", "git_bash", "powershell"]],
+  ["read", ["read_file"]],
+  ["write", ["write_file"]],
+  ["edit", ["edit"]],
+  ["grep", ["grep"]],
+  ["skill", ["skill"]],
+  ["webfetch", ["web_fetch"]],
+  ["websearch", ["web_search"]],
+  ["todowrite", ["todo"]],
+  ["subagent", ["task"]],
+  ["question", ["ask_user_question"]],
+]
+
+/** One mapping's builtin list as prose: `` `a` ``, `` `a` or `b` ``, and so on. */
+function orList(names: readonly string[]): string {
+  const quoted = names.map((name) => `\`${name}\``)
+  return quoted.length < 2
+    ? quoted.join("")
+    : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`
+}
+
+/** `"opencode"` mode's paragraph: the bridged names, what each replaces, and the background rule. */
+function opencodeHead(prefix: string, tools: readonly string[]): string {
+  const subject =
+    tools.length === 0
+      ? `This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it.`
+      : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
+        `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.`
+  const offered = new Set(tools)
+  const map = BUILTIN_EQUIVALENTS.flatMap(([bridged, builtins]) =>
+    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for ${orList(builtins)}`] : [],
+  ).join(", ")
+  return (
+    `${subject} Vibe's own tools do not exist here; a call to one is denied.${map.length === 0 ? "" : ` Use ${map}.`} ` +
+    "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
+  )
 }
 
 /**
@@ -337,6 +506,27 @@ export function bridgeNote(skill?: string): string {
  * back as `providerOptions["vibe-agent"][WAKE_CHANNEL]`.
  */
 export const WAKE_CHANNEL = "wakes"
+
+/**
+ * The synthetic inbox items this plugin delivers as a wake (ARCHITECTURE §3.9): every background
+ * result OpenCode publishes, not only a subagent's. The `source` strings are the host's own —
+ * `shell/result.ts:85`, `session/subagent-completion.ts:92`, `codemode/job.ts:19`,
+ * `tool/plugin/image-generate.ts:211-219` and `tool/plugin/video-generate.ts:168` in the v2.4.2
+ * checkout — and each item carries the id of the work it reports (`jobID`, `childID`,
+ * `shellID` or, for this plugin's own promise to Vibe about a parked bridged call, `callID`),
+ * which is what the `wake.enqueued` note records. The ledger still keys on the notification id
+ * alone.
+ */
+export const BACKGROUND_SOURCES: ReadonlySet<string> = new Set([
+  "shell",
+  "subagent",
+  "codemode",
+  "generate_image",
+  "generate_video",
+  // This plugin's own delivery of a parked call's late result (ARCHITECTURE §4.6): the model
+  // is owed it as a message, exactly as it is owed a background child's.
+  "vibe-agent",
+])
 
 /**
  * The host's inbox events this plugin listens to (ARCHITECTURE §3.5, §3.9). An enqueue

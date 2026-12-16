@@ -567,6 +567,18 @@ describe("elicitation roundtrip", () => {
     await h.dispose()
   })
 
+  test("`opencode` mode keeps question on the bridge although the child can ask natively", async () => {
+    // That mode's child environment switches Vibe's own `ask_user_question` off (§4.6), so the
+    // form surface has nothing to answer and the bridged copy is the only way to ask the user.
+    const forms = new MemoryForms()
+    const h = harness({ turns: [[{ text: "ok" }]] }, { hostTools: [], forms, toolMode: "opencode" })
+    await h.ready()
+    await h.drive({ prompt: userPrompt("hello"), tools: [QUESTION_TOOL, ...PASSED_TOOLS] })
+    const tools = await waitFor(() => toolsOf(h.entries("mcp-tools")[0]))
+    expect(tools).toEqual(["question", "subagent"])
+    await h.dispose()
+  })
+
   test("a surface that went away sends question back to the bridge", async () => {
     // The host's service can go away between sessions. The next child asks the source
     // again, finds nothing, and that session keeps `question` on the bridge instead of
