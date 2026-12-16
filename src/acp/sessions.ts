@@ -21,6 +21,7 @@ import type { CreateElicitationRequest, CreateElicitationResponse } from "@agent
 import { Effect, Fiber, Option, Schema } from "effect"
 import {
   BACKGROUND_SOURCES,
+  BRIDGE_PREFIX,
   COMPACT_COMMAND,
   NATIVE_TOOL_NAMES,
   OPENCODE_META_TOOLS,
@@ -2072,6 +2073,17 @@ export class Sessions {
   }
 
   /**
+   * The bridged skill loader a seed's forwarded system block names (§4.6): OpenCode's own
+   * catalogue points at its `skill` tool, which the `"opencode"` child does not have. `"vibe"`
+   * mode keeps Vibe's own loader, and a request that did not carry `skill` has none to name.
+   */
+  private skillTool(sessionID: string): string | undefined {
+    if (this.mode !== "opencode") return undefined
+    const offered = this.advertised(sessionID).some((tool) => tool.name === "skill")
+    return offered ? `${BRIDGE_PREFIX}.skill` : undefined
+  }
+
+  /**
    * How many parks are retained. A park leaves the registry when its
    * continuation resolves it or when it is abandoned, so this is the number of
    * injected parks — never a growing pile of retired ones.
@@ -2824,7 +2836,13 @@ export class Sessions {
     const plan: Plan = {
       seedSession,
       restart,
-      seed: () => transcript(input.prompt, sources(entry.trust), this.seedNote(sessionID)).seed,
+      seed: () =>
+        transcript(
+          input.prompt,
+          sources(entry.trust),
+          this.seedNote(sessionID),
+          this.skillTool(sessionID),
+        ).seed,
       catchUp,
       foreign: carried,
       seedForeign,

@@ -22,6 +22,19 @@ const SYSTEM_OPEN = "<opencode-system>"
 const SYSTEM_CLOSE = "</opencode-system>"
 const TRANSCRIPT_OPEN = "<opencode-transcript>"
 const TRANSCRIPT_CLOSE = "</opencode-transcript>"
+const SKILLS_OPEN = "<available_skills>"
+
+/**
+ * OpenCode's skill catalogue with its own `skill` tool pointed at the bridged loader
+ * (ARCHITECTURE §4.6): in `"opencode"` mode the child has no `skill` tool of its own, and a
+ * catalogue that names one the session cannot call is a skill the model never loads.
+ */
+function skillCatalogue(text: string, tool: string): string {
+  const named = text.replaceAll("`skill` tool", `\`${tool}\` tool`).replaceAll("skill tool", `\`${tool}\` tool`)
+  return named.includes(SKILLS_OPEN)
+    ? named.replace(SKILLS_OPEN, `${SKILLS_OPEN}\nLoad every listed skill with \`${tool}\`.`)
+    : named
+}
 
 interface Rendered {
   /** The whole visible prompt as one text block: the seed of a new session. */
@@ -261,6 +274,10 @@ interface SeedBlock {
  * nothing but files Vibe already has, or nothing at all, still says where the model runs.
  * It never reaches a user block, so the lineage keys are the same with or without it.
  *
+ * `skillTool` is the bridged skill loader `"opencode"` mode names in that block's own skill
+ * catalogue, and absent wherever Vibe's `skill` tool is the loader, so its wording is
+ * forwarded as the host wrote it.
+ *
  * The seed is built the first time it is read, and the users, images and keys are built
  * once. A turn that only extends the delivered messages reads those three and never
  * renders the system, assistant and tool blocks — the majority of a long history — while
@@ -270,6 +287,7 @@ export function transcript(
   prompt: LanguageModelV3Prompt,
   sources?: InstructionSources,
   note?: string,
+  skillTool?: string,
 ): Rendered {
   const blocks: SeedBlock[] = []
   const users: string[] = []
@@ -285,11 +303,12 @@ export function transcript(
           const text = typeof content === "string" ? content : textOf(content).join("\n")
           const forwarded = sources === undefined ? text : stripLoadedInstructions(text, sources)
           const body = note === undefined ? forwarded : forwarded.length === 0 ? note : `${note}\n${forwarded}`
+          const named = skillTool === undefined ? body : skillCatalogue(body, skillTool)
           // Everything Vibe already holds: there is nothing left to say. A system message that
           // was empty to begin with is still forwarded, exactly as 0.1.1 rendered it — nothing
           // was stripped from it, so nothing about it is this module's to drop.
-          if (body.length === 0 && text.length !== 0) return undefined
-          return [SYSTEM_OPEN, body, SYSTEM_CLOSE].join("\n")
+          if (named.length === 0 && text.length !== 0) return undefined
+          return [SYSTEM_OPEN, named, SYSTEM_CLOSE].join("\n")
         },
       })
       continue

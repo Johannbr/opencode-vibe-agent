@@ -434,36 +434,60 @@ export const VIBE_IDENTITY =
  *
  * Two modes, two notes. `"vibe"` mode's tools are Vibe's, and the note says where to reach
  * OpenCode's, one description at a time. `"opencode"` mode keeps Vibe's own tools registered but
- * denied, so its note names the bridged tools that are the only ones a turn can use, and says the
- * two things a model cannot guess: a background result arrives as a message, never inside the
- * turn, and a long command is `shell` with a `timeout` under 45000 ms, because OpenCode moves it
- * to the background once that timeout expires (the spike, Q6, used 5000). The names are the exact
- * ones the bridge advertises, because a deferred tool the model does not already know is one it
- * has no way to call.
+ * denied, so its note names the bridged tools that are the only ones a turn can use, maps each
+ * Vibe builtin a model is likely to reach for to the bridged tool that replaces it, and says
+ * the one thing a model cannot guess: a background result arrives as a message, never inside
+ * the turn. The names are the exact ones the bridge advertises, because a deferred tool the
+ * model does not already know is one it has no way to call.
  *
  * The prefix is derived from the server name, so a renamed bridge cannot leave the note
  * naming tools that do not exist.
  */
 export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: string): string {
   const prefix = BRIDGE_PREFIX
-  const shell =
-    tools.includes("shell") && mode === "opencode"
-      ? ` For a long command call ${prefix}.shell with a \`timeout\` below 45000 ms — 5000 is a good default — ` +
-        "because OpenCode moves the command to the background when that timeout expires."
-      : ""
-  const subject =
+  const head =
     mode === "vibe"
       ? `This block's tools and skills are OpenCode's: reach them through your ${prefix} tools, and read a bridged ` +
         "tool's description before its first call."
-      : tools.length === 0
-        ? `This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it.`
-        : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
-          `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}. Vibe's own tools are off in this session, and ` +
-          "a call to one is denied."
-  const head =
-    mode === "vibe" ? subject : `${subject} Never sleep or poll.${shell} End the turn: the result arrives as a message.`
+      : opencodeHead(prefix, tools)
   if (skill === undefined) return head
   return `${head} Load a listed skill with ${prefix}.skill; read ${skill} before delegating, asking, or tracking todos.`
+}
+
+/**
+ * The Vibe builtin each bridged tool replaces, in the order the note lists them. Only a pair
+ * whose bridged tool the request carried is named: a mapping to a tool this session lacks is
+ * one more name the model cannot call.
+ */
+const BUILTIN_EQUIVALENTS: ReadonlyArray<readonly [string, string]> = [
+  ["bash", "shell"],
+  ["read_file", "read"],
+  ["write_file", "write"],
+  ["edit", "edit"],
+  ["grep", "grep"],
+  ["skill", "skill"],
+  ["web_fetch", "webfetch"],
+  ["web_search", "websearch"],
+  ["todo", "todowrite"],
+  ["task", "subagent"],
+  ["ask_user_question", "question"],
+]
+
+/** `"opencode"` mode's paragraph: the bridged names, what each replaces, and the background rule. */
+function opencodeHead(prefix: string, tools: readonly string[]): string {
+  const subject =
+    tools.length === 0
+      ? `This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it.`
+      : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
+        `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.`
+  const offered = new Set(tools)
+  const map = BUILTIN_EQUIVALENTS.flatMap(([builtin, bridged]) =>
+    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for \`${builtin}\``] : [],
+  ).join(", ")
+  return (
+    `${subject} Vibe's own tools do not exist in this session${map.length === 0 ? "" : `: ${map}`}. ` +
+    "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
+  )
 }
 
 /**

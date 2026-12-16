@@ -1718,14 +1718,18 @@ describe("the opencode tool mode", () => {
     expect(described.todowrite).toBe("the todowrite tool")
     expect(described.skill).toBe("the skill tool")
     expect(described.question).toBe("the question tool")
+    // OpenCode's own description of `shell` is what the model reads: no deadline this plugin
+    // invented, because the command runs under OpenCode's own timeout and backgrounding.
+    expect(described.shell).toBe("the shell tool")
     // The background rule stays, without the wait tool that mode switched off.
     expect(described.subagent).toBe(`${toolSteer("subagent", "opencode")!} ${tool("subagent").description!}`)
   })
 
-  const NOTE = (names: string, shell: string, tail: string) =>
+  const NOTE = (names: string, map: string, tail: string) =>
     "This block's tools and skills are OpenCode's: use the tools named here, by their exact name — " +
-    `${names}. Vibe's own tools are off in this session, and a call to one is denied. Never sleep or poll.` +
-    `${shell} End the turn: the result arrives as a message.${tail}`
+    `${names}. Vibe's own tools do not exist in this session${map.length === 0 ? "" : `: ${map}`}. ` +
+    "Never sleep or poll; after starting background work, end the turn: the result arrives as a message." +
+    `${tail}`
 
   test.each([
     [
@@ -1733,16 +1737,15 @@ describe("the opencode tool mode", () => {
       ["read", "shell"],
       NOTE(
         "mcp_opencode_host.read, mcp_opencode_host.shell",
-        " For a long command call mcp_opencode_host.shell with a `timeout` below 45000 ms — 5000 is a good " +
-          "default — because OpenCode moves the command to the background when that timeout expires.",
+        "`mcp_opencode_host.shell` for `bash`, `mcp_opencode_host.read` for `read_file`",
         "",
       ),
     ],
     [
       "read only",
       ["read"],
-      // `shell` is not advertised, so the note does not send the model to it.
-      NOTE("mcp_opencode_host.read", "", ""),
+      // `shell` is not advertised, so `bash` is not mapped to a tool this session lacks.
+      NOTE("mcp_opencode_host.read", "`mcp_opencode_host.read` for `read_file`", ""),
     ],
   ])("the seed's note names what is advertised: %s", async (_what, names, note) => {
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
@@ -1761,13 +1764,41 @@ ${SYSTEM}`)])
     await h.drive({ prompt: systemPrompt(SYSTEM, "hello"), tools: [tool("read")] })
     const note = NOTE(
       "mcp_opencode_host.read",
-      "",
+      "`mcp_opencode_host.read` for `read_file`",
       " Load a listed skill with mcp_opencode_host.skill; read vibe-agent-host-tools before delegating, asking, " +
         "or tracking todos.",
     )
     expect(h.prompts()).toEqual([seed(`${IDENTITY}
 ${note}
 ${SYSTEM}`)])
+    await h.dispose()
+  })
+
+  /** OpenCode's skill catalogue as a request forwards it, with its own `skill` tool named. */
+  const CATALOGUE =
+    "Skills provide specialized instructions and workflows for specific tasks.\n" +
+    "<available_skills>\n  <skill>\n    <name>vibe-agent-host-tools</name>\n  </skill>\n</available_skills>\n" +
+    "Use the `skill` tool to load a skill when a task matches its description."
+
+  test("a seed points OpenCode's own skill wording at the bridged loader", async () => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await h.ready()
+    await h.drive({ prompt: systemPrompt(CATALOGUE, "hello"), tools: [tool("skill")] })
+    const note = NOTE("mcp_opencode_host.skill", "`mcp_opencode_host.skill` for `skill`", "")
+    const rewritten =
+      "Skills provide specialized instructions and workflows for specific tasks.\n" +
+      "<available_skills>\nLoad every listed skill with `mcp_opencode_host.skill`.\n" +
+      "  <skill>\n    <name>vibe-agent-host-tools</name>\n  </skill>\n</available_skills>\n" +
+      "Use the `mcp_opencode_host.skill` tool to load a skill when a task matches its description."
+    expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${note}\n${rewritten}`)])
+    await h.dispose()
+  })
+
+  test("vibe mode forwards OpenCode's skill wording untouched, because Vibe's own skill tool loads them", async () => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [] })
+    await h.ready()
+    await h.drive({ prompt: systemPrompt(CATALOGUE, "hello"), tools: [tool("skill")] })
+    expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${BRIDGE_TOOLS}\n${CATALOGUE}`)])
     await h.dispose()
   })
 
