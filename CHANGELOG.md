@@ -75,6 +75,17 @@ All notable changes to this project are documented here. The format follows
   (`tool_denied`, `invalid_tool_call`, `tool_arguments_contract_mismatch`) now leave one failed part and the turn
   continues, as a model's wrong guess should.
 
+### Known limitations
+
+- In `"opencode"` mode, a model still reaches for one of Vibe's own tools about once a run. That call is refused
+  before it runs, leaves one failed part, and the turn continues with the bridged tool.
+- A Vibe compaction inside a turn can be missed. The context gauge falling to zero is the plugin's only notice, and the
+  next model call may already report a non-zero reading, so the `<opencode-system>` block is not re-sent until it
+  changes or a later reading falls to zero.
+- In `"opencode"` mode, the `<available_skills>` rewrite matches OpenCode 2.5.1's `skill tool` wording. A host that
+  rewords it leaves the catalogue naming a tool the session does not have, and a call to Vibe's own `skill` costs one
+  failed part.
+
 ## [0.4.6] — 2026-12-15
 
 ### Fixed

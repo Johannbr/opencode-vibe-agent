@@ -1010,7 +1010,8 @@ session the host's history stands for.
 - **In `"opencode"` mode, a native Vibe call is detected only when Vibe announces it.** A call arrives as a tool update —
   first sight, with the verdict at its terminal update — and `session/new` reports no tool list, so the plugin cannot
   refuse one before it starts ([docs/upstream/effective-tools-meta.md](docs/upstream/effective-tools-meta.md)). A
-  denied call costs a failed part; a call that ran ends the turn, and its side effects stay.
+  denied call costs a failed part; a call that ran ends the turn, and its side effects stay. The model still reaches
+  for one of Vibe's own tools about once a run; the refusal is one failed part, and it then uses the bridged tool.
 - **The `"opencode"` denylist is version-keyed.** It names the tools this build knows about, so a built-in a newer Vibe
   adds is not in it. That call is the one that ends the turn, and it is the reason the agent-profile and enforced-config
   overrides are named in the error.
@@ -1025,6 +1026,12 @@ session the host's history stands for.
   `agents.title.model` keeps its own answer. OpenCode's compaction request is answered by the plugin's own `compaction`
   hook — with Vibe's summary — so `agents.compaction.model` no longer has to point at a non-Vibe model
   ([Titles and compaction need no other model](#titles-and-compaction-need-no-other-model)).
+- **A Vibe compaction inside a turn can be missed.** The context gauge falling to zero is the plugin's only notice of a
+  compaction, so one whose next model call already reports a non-zero reading goes unseen and the `<opencode-system>`
+  block is not re-sent until the block changes or a later reading falls to zero.
+- **In `"opencode"` mode, the `<available_skills>` rewrite matches OpenCode 2.5.1's wording.** If OpenCode rewords
+  "skill tool", the catalogue keeps naming a tool the session does not have, and a model that calls Vibe's own skill
+  gets one failed part and the turn continues.
 - **A runtime below 3.2.2 is the placeholder model.** The summary crossed ACP in 3.2.2, and the floor rose with it: an
   older runtime resolves as outdated and the plugin serves `vibe-agent/vibe-outdated`, whose reply is the upgrade
   command, instead of answering compaction from a detail that carries no text.

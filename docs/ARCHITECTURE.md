@@ -355,8 +355,13 @@ reports: `usage_update.used` is the newest call's measured context (`_context_to
 third: it holds the last reading rather than zeroing it (`_advance_stats`, same file, 29164-29181, and
 `test_unified_stats_hold_the_context_gauge_without_context_usage`). The plugin drops its own reading when a fresh Vibe
 session starts (§3.1), so the first zero is never read as a compaction. vibe-acp forwards no compaction event, so a
-reading that falls to zero after a measurement is the notice a compaction neither the hook nor the mirror saw gives, and
-the next prompt sends the `<opencode-system>` block again (§3.2) as it does after the two the plugin performs itself.
+reading that falls to zero after a measurement is the plugin's only notice of a compaction neither the hook nor the
+mirror saw, and the next prompt sends the `<opencode-system>` block again (§3.2) as it does after the two the plugin
+performs itself.
+A compaction inside a turn can be missed: a model call made after one may already report a non-zero reading, so the zero
+does not reach the client and the block waits until it changes or a later reading falls to zero. On the one path that ran
+live, Vibe kept the first message, so a miss there costs little; a mid-turn automatic compaction was not observed, so its
+cost is unmeasured.
 The direction back does not exist: Vibe compacts inside a prompt and OpenCode's runner compacts between steps, no plugin
 surface starts a host compaction from inside a turn, and one that did would compact the history the running request is
 delivering (§6).
@@ -1002,7 +1007,10 @@ tool, so a model that would reach for `bash`, `git_bash` or `read_file` reads th
 one thing a model cannot guess:
 a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
-child does not have; the seed and every re-send of the block name it the same way (§3.2). The detail stays in the
+child does not have; the seed and every re-send of the block name it the same way (§3.2). The rewrite matches OpenCode
+2.5.1's exact `skill tool` wording, so a host that rewords it leaves those sentences naming a tool the child does not
+have. A model that calls Vibe's own `skill` makes a call Vibe refuses before it runs, and that refusal leaves one failed
+part. The detail stays in the
 advertised descriptions,
 which for a steered tool say when
 to prefer it to Vibe's own and what its call takes, so a new steer does not edit the note.
