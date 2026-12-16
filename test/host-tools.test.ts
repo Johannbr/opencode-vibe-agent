@@ -29,6 +29,7 @@ import type {
 import {
   AGENT_HEADER,
   BRIDGE_SERVER,
+  DEFAULT_TOOL_MODE,
   decideHostTools,
   KIND_HEADER,
   ROUTE_HEADER,
@@ -39,6 +40,7 @@ import {
 } from "../src/config.ts"
 import { bridgeEndpoint } from "../src/acp/bridge.ts"
 import { bridgeBinaryOption } from "../src/plugin.ts"
+import { parseSettings, resolveOptions } from "../src/settings.ts"
 
 import { VibeLanguageModel } from "../src/model/language-model.ts"
 
@@ -1680,6 +1682,24 @@ describe("a parked bridged call", () => {
  * and a bridge that cannot serve them refuses the turn instead of running a session with no tools.
  */
 describe("the opencode tool mode", () => {
+  test("with no toolMode anywhere, a turn's child gets the \"opencode\" levers", async () => {
+    // Activation's own resolution, not the harness's: no option and no file leaves the key
+    // absent, and the plugin reads that as DEFAULT_TOOL_MODE. The assertion on the child is
+    // what pins the shipped default; the constant on its own would not.
+    const resolved = resolveOptions({ pluginOptions: {}, file: parseSettings("{}"), path: "vibe-agent.json" })
+    expect(resolved.settings.toolMode).toBeUndefined()
+    const h = harness(
+      { turns: [[{ text: "a" }]] },
+      { hostTools: [], toolMode: resolved.settings.toolMode ?? DEFAULT_TOOL_MODE },
+    )
+    await h.ready()
+    await h.drive({ prompt: userPrompt("one") })
+    // The fake records whether a lever was set, not its value — `toolModeEnv`'s own test pins
+    // the value — and under `"vibe"` this name stays unset, as the user's environment has it.
+    expect(h.childEnv().VIBE_ENABLED_TOOLS).toBe("set")
+    await h.dispose()
+  })
+
   /** An OpenCode tool as a request carries it. */
   const tool = (name: string): LanguageModelV3FunctionTool => ({
     type: "function" as const,
