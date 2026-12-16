@@ -220,6 +220,19 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   parent directory's `AGENTS.md` and a subdirectory's still travel: Vibe reads a parent's only through its own trust
   store, and a subdirectory's only when the model opens a file beneath it. `CLAUDE.md`, OpenCode's own config
   `AGENTS.md` and any block this build does not recognise travel unchanged.
+- The system block is sent again when it changes. OpenCode applies the agent role and its instructions on every request
+  (`language-model/.../system-prompt.ts`, `snapshot: false`), so a session whose block changed — a different agent,
+  different instructions, a different skills catalogue, this plugin's own note naming a different set of tools — receives
+  the current block ahead of the user input, opened with `This block replaces the earlier one sent in this session.`
+  The tools the note names are sorted, so a host that reorders the tools it offers is not a change, and a date line that
+  moves once a day re-sends once a day. Every system message the request carries becomes one block, so one sentence
+  announces it and the note opens it once. A turn whose block is unchanged carries none. The block is the plugin's
+  paragraph and OpenCode's render, never a user message, so no lineage key moves and no seed is needed: the session
+  continues (§3.4). A command prompt carries none, because it has to open with its command (below), and a prompt that
+  delivers no user message is refused rather than sent as a block alone; both leave the re-send to the next prompt that
+  can carry it. What is kept is the hash of the block and the count of compactions it was sent at — memory only, so a
+  plugin restart sends one block and claims nothing about replacing what it cannot prove the session holds, and a turn
+  Vibe refuses, fences or leaves unproven commits neither, so the retry sends the block again.
 - Attached images are prompt content, not filenames. `initialize` records
   `agentCapabilities.promptCapabilities.image`; the model advertises `input: ["text", "image"]` only when it is true, and
   a prompt carries the image blocks of exactly the messages it delivers, beside their rendered text. The text render
@@ -324,7 +337,15 @@ session: the plugin sends `/compact`, once per checkpoint, before the turn's pro
 the history the checkpoint describes, so Vibe's context and prompt cache survive the host's compaction instead of being
 rebuilt from the host's summary. A `/compact` the hook already ran for that checkpoint is skipped, and only a `/compact`
 Vibe accepted is a checkpoint's mirror, so one it refused is asked for again on the next turn rather than leaving the
-session uncompacted for as long as the host shows that checkpoint. The direction back does not exist: Vibe compacts inside
+session uncompacted for as long as the host shows that checkpoint. A compaction also empties the context gauge Vibe
+reports: `usage_update.used` is the newest call's measured context (`vibe/acp/agent.py:1777-1811`), a snapshot that
+measured no call holds the last reading rather than zeroing it
+(`vibe/app_server/_unified_harness_backend_adapter.py:17367-17376`, and `test_unified_stats_hold_the_context_gauge_without_context_usage`),
+and a compaction's own snapshot empties the gauge to zero even when it bills nothing
+(`test_unified_stats_empty_the_gauge_when_a_compaction_bills_nothing`). vibe-acp forwards no compaction event, so a
+reading that falls to zero after a measurement is the notice a compaction neither the hook nor the mirror saw gives, and
+the next prompt sends the `<opencode-system>` block again (§3.2) as it does after the two the plugin performs itself. The
+direction back does not exist: Vibe compacts inside
 a prompt and OpenCode's runner compacts between steps, no plugin surface starts a host compaction from inside a turn, and
 one that did would compact the history the running request is delivering (§6).
 
@@ -954,7 +975,9 @@ supports". The note is the plugin's paragraph ahead of whatever OpenCode forward
 keys are the same with or without it and a later turn is not re-seeded; a system message that was empty, or that
 stripped to nothing because Vibe already holds every file it named, still renders its block with the note as the body,
 where 0.1.1 rendered the empty one with an empty body. It costs under a hundred words once per Vibe session, about
-half that with no bridge, against the system prompt the seed already carries.
+half that with no bridge, against the system prompt the seed already carries. A later prompt carries that block again
+when it changed or a compaction may have emptied Vibe's context, and says in one sentence that it replaces the earlier
+one (§3.2, §3.3).
 With the bridge on, the note then says that the tools and skills the block names are OpenCode's, reached through these
 `mcp_opencode_host` tools, and names the bundled skill when this activation registered it: the block is where the
 model first reads a skill id, so a note that arrives only in a tool description arrives after the model has already
@@ -967,7 +990,8 @@ tool, so a model that would reach for `bash`, `git_bash` or `read_file` reads th
 one thing a model cannot guess:
 a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
-child does not have. The detail stays in the advertised descriptions,
+child does not have; the seed and every re-send of the block name it the same way (§3.2). The detail stays in the
+advertised descriptions,
 which for a steered tool say when
 to prefer it to Vibe's own and what its call takes, so a new steer does not edit the note.
 

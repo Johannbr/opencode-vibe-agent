@@ -83,8 +83,10 @@ import {
   renderRequestUser,
   renderUser,
   requestKey,
+  replacingBlock,
   seedEndsWith,
   storedUser,
+  systemBlock,
   textOf,
   transcript,
   userBlock,
@@ -99,6 +101,7 @@ import {
   countsFromResponse,
   countsFromUpdate,
   finishReason,
+  gaugeFromUpdate,
   lastCallUsage,
   sameCounts,
   withOutput,
@@ -632,6 +635,12 @@ interface Live {
   violation?: Refused
   /** The last cumulative counters seen while this turn's prompt was in flight. */
   usage?: Counts
+  /**
+   * The `<opencode-system>` block this turn's prompt carried, and the compaction count it was
+   * sent at (§3.2). Committed to the entry only when Vibe takes the prompt: a refused, fenced
+   * or unproven turn left the session nothing, so its block is sent again rather than assumed.
+   */
+  system?: { readonly hash: string; readonly at: number }
   /** The snapshot immediately before `usage`, so the final call's prompt is a delta. */
   before?: Counts
   /** Vibe's measurement of its newest model call (`usage_update.used`), if any. */
@@ -818,6 +827,30 @@ interface Entry {
    * compacting a Vibe session whose history is already compacted.
    */
   compacted?: { readonly summary: string; readonly keys: ReadonlyArray<string>; readonly covered: number }
+  /**
+   * The hash of the `<opencode-system>` block this Vibe session last received (§3.2).
+   * OpenCode applies the agent role and instructions on every request, so a turn whose block
+   * hashes differently sends it again; the hash is kept, never the text. Memory only: a
+   * restart sends one block at most, and claims nothing about replacing what it cannot prove
+   * the session holds.
+   */
+  system?: string
+  /**
+   * How many times Vibe was seen to compact this session (§3.3): the hook's `/compact`, the
+   * mirror's, and the context gauge a compaction empties each count. A block sent before one
+   * may be gone with the context, which is what `systemSentAt` tells apart from a block sent
+   * after it.
+   */
+  compactions?: number
+  /** The `compactions` count at which `system` was sent to the session. */
+  systemSentAt?: number
+  /**
+   * The context gauge's last reading (`usage_update.used`, §3.6). A measurement that falls to
+   * zero is a compaction emptying the gauge — an unmeasured snapshot holds it instead
+   * (`vibe/app_server/_unified_harness_backend_adapter.py:17367-17376`) — and that reading is
+   * the only compaction notice a runtime that forwards no compaction event gives (§3.3).
+   */
+  contextUsed?: number
   /**
    * The dropped pictures this session has already named, keyed by file and reason. A later
    * turn that re-sends the same history finds them here and says nothing again (§3.2).
@@ -2018,6 +2051,9 @@ export class Sessions {
   /** Records the delivered lineage a successful `/compact` covered (§3.3). */
   private markCompacted(entry: Entry): void {
     if (entry.seen !== undefined) entry.compactedSeen = entry.seen
+    // Vibe compacted, so the context may no longer hold the block the first prompt carried:
+    // the next prompt sends it again (§3.2).
+    this.vibeCompacted(entry)
   }
 
   /**
@@ -2068,7 +2104,9 @@ export class Sessions {
    */
   private seedNote(sessionID: string): string {
     if (this.bridge === undefined) return VIBE_IDENTITY
-    const names = this.advertised(sessionID).map((tool) => tool.name)
+    // Sorted, so a host that reorders the tools it offers renders the same note, and the
+    // block that note belongs to is not read as changed (§3.2).
+    const names = this.advertised(sessionID).map((tool) => tool.name).sort()
     return `${VIBE_IDENTITY}\n${bridgeNote(this.mode, names, this.skill)}`
   }
 
@@ -2081,6 +2119,61 @@ export class Sessions {
     if (this.mode !== "opencode") return undefined
     const offered = this.advertised(sessionID).some((tool) => tool.name === "skill")
     return offered ? `${BRIDGE_PREFIX}.skill` : undefined
+  }
+
+  /**
+   * Records that Vibe compacted this session (§3.3), which is what makes the next prompt send
+   * the `<opencode-system>` block again (§3.2). Counted rather than flagged: a turn that sent
+   * the block before this compaction must not be read as having covered it.
+   */
+  private vibeCompacted(entry: Entry): void {
+    entry.compactions = (entry.compactions ?? 0) + 1
+  }
+
+  /**
+   * The text this prompt sends: the user inputs it delivers, with the `<opencode-system>` block
+   * ahead of them when the session has to receive that block again. OpenCode applies the agent
+   * role and instructions on every request, so a block that changed since the last one was sent
+   * goes out now (§3.2), and one a compaction may have dropped goes out once more (§3.3). Only
+   * a change re-sends, and the sentence that says the new block replaces the earlier one is
+   * written only when the session did receive one. A seed carries its own block; a command
+   * prompt cannot, because it has to open with its command; and a prompt that delivers no user
+   * message is refused below — those leave the re-send to the next prompt that can carry it.
+   * No lineage key moves for any of it: a key is the user render alone (§3.4). The block is
+   * recorded on the turn, never here, so a prompt Vibe does not take sends it again.
+   */
+  private systemText(
+    entry: Entry,
+    live: Live,
+    prompt: LanguageModelV3Prompt,
+    plan: Plan,
+    carried: ReadonlyArray<string>,
+  ): string {
+    const sent = promptText(plan, carried)
+    const note = this.seedNote(entry.sessionID)
+    const sources = instructionSources(this.options.launcher.env, entry.cwd, entry.trust)
+    // The same loader the seed's block names, so a re-sent catalogue points at the tool the
+    // session can call (§4.6).
+    const block = systemBlock(prompt, sources, note, this.skillTool(entry.sessionID))
+    if (block === undefined) return sent
+    const hash = textHash(block)
+    const at = entry.compactions ?? 0
+    const stale = at > (entry.systemSentAt ?? 0)
+    if (plan.seedSession) {
+      // The seed carried the block itself, so the session holds this one from now on.
+      live.system = { hash, at }
+      return sent
+    }
+    if (commandPrompt(carried) !== undefined || sent.length === 0) return sent
+    if (!stale && entry.system === hash) return sent
+    live.system = { hash, at }
+    const replaces = entry.system !== undefined
+    this.note("system.resent", {
+      sessionID: entry.sessionID,
+      reason: stale ? "compacted" : "changed",
+      replaces,
+    })
+    return `${replacingBlock(block)}\n\n${sent}`
   }
 
   /**
@@ -3436,6 +3529,8 @@ export class Sessions {
       // checkpoint done would leave a session that was never compacted standing as one that
       // was, for as long as the host kept showing that checkpoint.
       entry.mirrored = checkpoint
+      // The compaction may drop the block the first prompt carried (§3.2).
+      this.vibeCompacted(entry)
       this.note("session.compacted", { sessionID: entry.sessionID })
     } catch (error) {
       this.note("session.compact.failed", { sessionID: entry.sessionID, reason: sanitize(error, 300) })
@@ -3536,7 +3631,12 @@ export class Sessions {
       // place of the history Vibe already holds (§3.4). Without it the request adds no user
       // message and could only be refused.
       if (plan.checkpoint && carried.length === 0) carried.push(plan.all[0]!)
-      const text = promptText(plan, carried)
+      // A command prompt must open with the command for Vibe to run it (§3.2), so it carries
+      // no system block; the re-send waits for the prompt after it.
+      const command = plan.seedSession ? undefined : commandPrompt(carried)
+      // The system content OpenCode applies on every request reaches Vibe again only when it
+      // changed, or when a compaction may have dropped it (§3.2, §3.3).
+      const text = this.systemText(entry, live, input.prompt, plan, carried)
       // The images of exactly the messages this prompt delivers, and only when the
       // runtime advertised that it takes them (ARCHITECTURE §3.2). It is the same
       // slice as the text above: a new session carries the images of the messages that
@@ -3547,7 +3647,6 @@ export class Sessions {
       // A command prompt carries none: the text is the bare command line, so the label
       // that stood for the attachment is gone with the wrapper, and a command handler
       // reads no attachments. A seed keeps them — its text is never a command prompt.
-      const command = plan.seedSession ? undefined : commandPrompt(carried)
       const from = plan.checkpoint ? 1 : plan.catchUp === undefined ? delivered : plan.catchUp.users
       // Every image this prompt would carry, before the runtime's own per-prompt ceiling.
       // What the ceiling leaves out is named instead of silently dropped, because the
@@ -3690,6 +3789,14 @@ export class Sessions {
       const taken = live.accepted === true && !spent
       if (taken) this.commitWakes(entry, live)
       if (taken && live.covers !== undefined) entry.covers = [...live.covers]
+      // The block this prompt carried belongs to the session only when Vibe took the prompt:
+      // a refused, fenced or unproven turn left it nothing, so the retry sends it again. The
+      // count it was sent at is kept too, so a compaction that landed during the turn is not
+      // read as covered by a block sent before it (§3.2, §3.3).
+      if (taken && live.system !== undefined) {
+        entry.system = live.system.hash
+        entry.systemSentAt = live.system.at
+      }
       // A checkpoint's own turn consumes it: the checkpoint is the head of the delivered
       // lineage now, and what it swallowed has been delivered. The journal stops mapping
       // onto the visible messages at that point — the host dropped the ones the checkpoint
@@ -4744,6 +4851,19 @@ export class Sessions {
     }
     if (update.sessionUpdate === "usage_update") {
       this.bill(entry, update)
+      // A compaction empties Vibe's context gauge, and no ACP event says so: an unmeasured
+      // snapshot holds the last reading rather than zeroing it, so a reading that falls to
+      // zero is the compaction that emptied it
+      // (`vibe/app_server/_unified_harness_backend_adapter.py:17367-17376`). A compaction the
+      // hook and the mirror never saw is still one the block has to follow (§3.2).
+      const gauge = gaugeFromUpdate(update)
+      if (gauge !== undefined) {
+        if (gauge === 0 && (entry.contextUsed ?? 0) > 0) {
+          this.vibeCompacted(entry)
+          this.note("compaction.usage-reset", { sessionID: entry.sessionID, used: entry.contextUsed })
+        }
+        entry.contextUsed = gauge
+      }
       const counts = countsFromUpdate(update)
       if (counts === undefined) return
       // A `usage_update` carries the session's cumulative counters. Before this
