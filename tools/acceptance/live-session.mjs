@@ -15,7 +15,9 @@
 //     [--host-tools off|auto|<name,name>] [--pass-env <NAME>] [--vibe-home <dir>] \
 //     [--claude-config-dir <dir>] [--tool-mode opencode|vibe] \
 //     [--permission default|allow|ask] [--answer once|always|reject,...] \
-//     [--answer-delay-ms <ms>] [--linger-ms <ms>]
+//     [--answer-delay-ms <ms>] [--linger-ms <ms>] \
+//     [--second-prompt-file <file>] [--second-agent <name>] \
+//     [--second-agent-instructions <text>] [--compact-after-first] [--expect-token <text>]
 //
 // `hostTools` is deliberately not set in the generated config: the automatic list this
 // release ships is the thing under test. `--host-tools off` writes `[]` for the run that
@@ -33,6 +35,14 @@
 // the window is over and no later turn is running, so a background result's wake turn lands
 // in the transcript instead of being cut off with the server. The run's own 240 s staleness
 // stop still bounds a quiet window.
+//
+// `--second-prompt-file` posts a second prompt in the same session once the first turn has
+// ended. `--second-agent` switches the session to that agent first; the agent is defined in
+// the run's own config with `--second-agent-instructions` as its system text and the session
+// model, so it still runs on this provider. `--compact-after-first` runs the host's own
+// `/compact` in between and waits for `compaction.observed`. `--expect-token` records whether
+// each final text carries the token. summary.json records both final texts, the agent each
+// prompt ran as, the terminal compaction notes, and the token's presence.
 //
 // Nothing is written into --plugin-root; the plugin is copied into the run directory, and
 // `<run>/tap/` is a wrapper package that imports the copy and tees the plugin's own
@@ -184,6 +194,11 @@ function parseArgs(argv) {
       case "--answer": args.answer = next(); break
       case "--answer-delay-ms": args.answerDelayMs = Number(next()); break
       case "--linger-ms": args.lingerMs = Number(next()); break
+      case "--second-prompt-file": args.secondPromptFile = next(); break
+      case "--second-agent": args.secondAgent = next(); break
+      case "--second-agent-instructions": args.secondAgentInstructions = next(); break
+      case "--compact-after-first": args.compactAfterFirst = true; break
+      case "--expect-token": args.expectToken = next(); break
       case "--vibe-home": args.vibeHome = next(); break
       case "--claude-config-dir": args.claudeConfigDir = next(); break
       default: throw new Error(`unknown flag: ${flag}`)
@@ -389,6 +404,12 @@ async function main() {
   const answerDelayMs = numberOr0(args.answerDelayMs, "--answer-delay-ms")
   const lingerMs = numberOr0(args.lingerMs, "--linger-ms")
   const deadlineMs = args.deadlineMs ?? 600000
+  // The second prompt is what drives the extra turn; the agent and the compaction hang off it.
+  if (args.secondPromptFile === undefined) {
+    if (args.secondAgent !== undefined) throw new Error("--second-agent needs --second-prompt-file")
+    if (args.secondAgentInstructions !== undefined) throw new Error("--second-agent-instructions needs --second-agent")
+    if (args.compactAfterFirst) throw new Error("--compact-after-first needs --second-prompt-file")
+  }
 
   const pluginRoot = WIN(path.resolve(args.pluginRoot))
   const opencodeExe = WIN(path.resolve(args.opencode))
@@ -398,6 +419,7 @@ async function main() {
     if (!fs.existsSync(file)) throw new Error(`${label} not found: ${file}`)
   }
   const prompt = fs.readFileSync(path.resolve(args.promptFile), "utf8")
+  const secondPrompt = args.secondPromptFile === undefined ? undefined : fs.readFileSync(path.resolve(args.secondPromptFile), "utf8")
   const operatorHome = WIN(process.env.USERPROFILE ?? process.env.HOME ?? os.homedir())
   const vibeHome = WIN(args.vibeHome ?? path.join(operatorHome, ".vibe"))
 
@@ -466,6 +488,16 @@ async function main() {
       // The agent's own instructions sit last in OpenCode's system prompt, after the
       // repository instructions: the ordering the de-dup must not truncate.
       build: { model: modelRef(sessionModel), ...(args.agentInstructions === undefined ? {} : { system: args.agentInstructions }) },
+      // The mid-session switch target: its own system text, but the session's model, so the
+      // second prompt still routes to this provider.
+      ...(args.secondAgent === undefined
+        ? {}
+        : {
+            [args.secondAgent]: {
+              model: modelRef(sessionModel),
+              ...(args.secondAgentInstructions === undefined ? {} : { system: args.secondAgentInstructions }),
+            },
+          }),
       plan: { model: UTILITY_MODEL },
       explore: { model: UTILITY_MODEL },
     },
@@ -594,6 +626,17 @@ async function main() {
   const askRouteStatus = new Map()
   let answerTimer
   let lingerFrom = 0
+  // `--second-prompt-file` state. `secondBaseline` is the parent's turn.ended count at the
+  // moment the second prompt was posted; the first turn's note is already in the tap, so only
+  // a later count says the second turn ended. `prompts` and `compact` go into summary.json.
+  const prompts = []
+  let compact = null
+  let secondPosted = null
+  let secondBaseline = null
+  let secondFailed = false
+  let secondKnown = new Set()
+  let secondIdle = 0
+  let secondRecorded = false
 
   try {
     let healthy = false
@@ -722,6 +765,81 @@ async function main() {
     let lastRepostAt = Date.now()
     const announced = new Set()
     const parentMessages = async () => (await api("GET", `/session/${parentId}/message`)).json?.data ?? []
+    // How a turn's final text is read back, and what summary.json keeps about each prompt.
+    const messageId = (message) => message?.info?.id ?? message?.id
+    const messageText = (message) =>
+      (message?.parts ?? message?.content ?? [])
+        .filter((part) => part?.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("\n")
+        .trim()
+    const knownMessageIDs = (messages) => new Set(messages.map(messageId).filter((id) => id !== undefined))
+    const finalText = (messages, known) => {
+      const fresh = messages.filter((message) => (message?.type ?? message?.role) === "assistant" && !known.has(messageId(message)))
+      for (let index = fresh.length - 1; index >= 0; index -= 1) {
+        const text = messageText(fresh[index])
+        if (text.length > 0) return text
+      }
+      return null
+    }
+    const sessionAgent = async () => (await api("GET", `/session/${parentId}`)).json?.data?.agent ?? null
+    const countNotes = (needle) => pluginNotes(tapText()).filter((line) => line.includes(needle)).length
+    const recordPrompt = (which, requestedAgent, agent, text) => {
+      const present = args.expectToken === undefined || text === null ? null : text.includes(args.expectToken)
+      prompts.push({ which, requestedAgent, agent, text, expectToken: args.expectToken ?? null, tokenPresent: present })
+      whisper(
+        `prompt ${which}: agent ${agent ?? "?"}${requestedAgent === null ? "" : ` (requested ${requestedAgent})`}, ` +
+          `${text === null ? "no final text" : `${text.length} chars`}, token ${present === null ? "not checked" : present}`,
+      )
+    }
+    let firstRecorded = false
+    const recordFirst = async (messages) => {
+      if (firstRecorded) return
+      firstRecorded = true
+      recordPrompt("first", null, await sessionAgent(), finalText(messages, new Set()))
+    }
+    // `--second-prompt-file`: the host's own `/compact` first when asked, then the agent switch,
+    // then the second prompt. The baseline is taken after the post because compaction and the
+    // switch can end turns of their own.
+    const secondPhase = async () => {
+      if (args.compactAfterFirst) {
+        const before = countNotes("compaction.observed")
+        const sent = await api("POST", `/session/${parentId}/compact`, {})
+        const began = Date.now()
+        while (countNotes("compaction.observed") <= before && Date.now() - began < 300000 && Date.now() < deadline) {
+          await sleep(1000)
+        }
+        // The checkpoint the host wraps the next request with lands just after it.
+        await sleep(3000)
+        const after = countNotes("compaction.observed")
+        compact = {
+          requested: true,
+          status: sent.status,
+          observedBefore: before,
+          observedAfter: after,
+          notes: pluginNotes(tapText()).filter((line) => line.includes("compaction.observed") || line.includes("session.compacted")),
+        }
+        whisper(`/compact ${sent.status}; checkpoints ${before} -> ${after}`)
+        if (Date.now() >= deadline) {
+          whisper("the /compact wait hit the deadline; no second prompt")
+          return
+        }
+      }
+      let switchStatus = null
+      if (args.secondAgent !== undefined) {
+        const switched = await api("POST", `/session/${parentId}/agent`, { agent: args.secondAgent })
+        switchStatus = switched.status
+        whisper(`agent switch to ${args.secondAgent}: ${switched.status}`)
+      }
+      secondKnown = knownMessageIDs(await parentMessages())
+      const sent = await api("POST", `/session/${parentId}/prompt`, { text: secondPrompt }, Math.max(60000, deadlineMs - 20000))
+      secondBaseline = turnEnds(tapText())[parentId] ?? 0
+      // A refused post will never end a turn; the end check must not wait for a count that
+      // cannot arrive, so it is already satisfied and the run stops with the text missing.
+      secondFailed = sent.status < 200 || sent.status >= 300
+      secondPosted = { requestedAgent: args.secondAgent ?? null, switchStatus, status: sent.status }
+      whisper(`second prompt: status ${sent.status}`)
+    }
     // Vibe 3.2.0 can park the parent on its own `self.wait` after the child has already
     // answered (known bug, fixed separately). A run must not sit idle on it: the turn is
     // recorded as stuck and stopped. Message parts live in the run's SQLite, not in the
@@ -838,14 +956,42 @@ async function main() {
         whisper(`${stopReason}; stopping the run`)
         break
       }
-      if (answered && turnEnded && !busy) {
+      if (secondBaseline !== null) {
+        // The second prompt's own turn. Only a count past the post's baseline counts, because
+        // the first turn's ended note is already in the tap.
+        if ((secondFailed || (turnEnds(tapText())[parentId] ?? 0) > secondBaseline) && !busy) {
+          secondIdle += 1
+          if (secondIdle >= 3) {
+            if (!secondRecorded) {
+              secondRecorded = true
+              recordPrompt("second", args.secondAgent ?? null, await sessionAgent(), finalText(parent, secondKnown))
+            }
+            if (lingerFrom === 0) lingerFrom = Date.now()
+            if (Date.now() - lingerFrom >= lingerMs) {
+              stopReason = "the second turn ended"
+              break
+            }
+          }
+        } else {
+          secondIdle = 0
+        }
+      } else if (answered && turnEnded && !busy) {
         idle += 1
         if (idle >= 3) {
+          // A second prompt takes this turn's end as its cue; without one, the run stops here.
+          if (secondPrompt !== undefined) {
+            await recordFirst(parent)
+            await secondPhase()
+            idle = 0
+            lingerFrom = 0
+            continue
+          }
           // `--linger-ms`: a background result arrives as a new turn after the parent's
           // ended, so the run keeps watching until the window is over. A later turn that
           // is still running holds the run open past it, and its end re-arms this check.
           if (lingerFrom === 0) lingerFrom = Date.now()
           if (Date.now() - lingerFrom >= lingerMs) {
+            await recordFirst(parent)
             stopReason = "the parent turn ended"
             break
           }
@@ -927,6 +1073,10 @@ async function main() {
       lingerMs,
       parentTurnEndedAt: lingerFrom === 0 ? null : new Date(lingerFrom).toISOString(),
       turnEnds: turnEnds(tapText()),
+      expectedToken: args.expectToken ?? null,
+      prompts,
+      secondPrompt: secondPosted,
+      compaction: compact,
       permissions: asks,
       sessions: sessionsSeen.map((session) => ({
         id: session?.id,
