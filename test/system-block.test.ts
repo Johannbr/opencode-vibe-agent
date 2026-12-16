@@ -272,6 +272,29 @@ describe("the system block after a Vibe compaction", () => {
     await h.dispose()
   })
 
+  test("a fresh Vibe session's zero is not a compaction", async () => {
+    const h = harness({
+      turns: [
+        [{ text: "a" }],
+        [{ usage: { used: 1200, promptTokens: 100, completionTokens: 10 } }, { text: "b" }],
+        [{ text: "c" }],
+        [{ text: "d" }],
+      ],
+    })
+    await h.drive({ prompt: request(SYSTEM, "one") })
+    await h.drive({ prompt: request(SYSTEM, "one", "two") })
+    // An edited first message is a new lineage: the fresh Vibe session has measured no call,
+    // so its `session/new` reports `used: 0`, which is not the compaction that reading means.
+    await h.drive({ prompt: request(SYSTEM, "uno", "three") })
+    expect(h.entries("recv").filter((entry) => entry.method === "session/new")).toHaveLength(2)
+    expect(h.events.some((entry) => entry.event === "compaction.usage-reset")).toBe(false)
+    expect(h.events.some((entry) => entry.event === "system.resent")).toBe(false)
+    // The seed carried the block, so the turn after it carries none.
+    await h.drive({ prompt: request(SYSTEM, "uno", "three", "four") })
+    expect(h.prompts().at(-1)).toBe("<user>\nfour\n</user>")
+    await h.dispose()
+  })
+
   test("a compaction during the turn that sent the block still owes the next prompt", async () => {
     const h = await measured(true)
     await following(h)

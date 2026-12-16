@@ -4437,6 +4437,10 @@ export class Sessions {
       // The host-tool bridge is declared here when the option is on; otherwise
       // the wire is exactly what it always was: `mcpServers: []`.
       const servers = this.bridge?.servers(entry.sessionID) ?? []
+      // The gauge starts empty here too, and before the answer: `session/new` reports
+      // `used: 0` because the session has measured no call, not as the compaction a reset from
+      // a reading would mean, and that update can land while `newSession` is still awaited.
+      entry.contextUsed = undefined
       const created = await client.newSession(entry.cwd, servers)
       this.trust(entry, created)
       entry.vibeSessionId = created.sessionId
