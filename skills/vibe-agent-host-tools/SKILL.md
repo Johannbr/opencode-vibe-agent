@@ -35,8 +35,6 @@ Which tools are bridged follows the request. The plugin passes through what Open
 | Load a skill | `mcp_opencode_host.skill`, if present | Vibe's `skill`, which reads Vibe's folders rather than the user's OpenCode skills |
 | Delegate work | `mcp_opencode_host.subagent` | Vibe's `agents.spawn`, which the user never sees |
 | Run JavaScript over the tool catalog | `mcp_opencode_host.execute`, if present | — |
-| Read, write, edit, grep, glob a project (plus `list` on a host that offers it) | `mcp_opencode_host.read`/`.write`/`.edit`/`.grep`/`.glob`/`.list` in `opencode` mode | Vibe's `read_file`, `write_file`, `edit`, `grep`, which are denied there |
-| Run a command | `mcp_opencode_host.shell` in `opencode` mode | Vibe's `bash` or `process.start`, which are denied there |
 | Collect a delegated child's result | nothing: end your turn | Vibe's `wait`, `task`, or polling |
 
 `mcp_opencode_host.execute` runs JavaScript against the host's CodeMode catalog. A call is `await tools.<namespace>.<tool>({ ... })` in the `code` field.

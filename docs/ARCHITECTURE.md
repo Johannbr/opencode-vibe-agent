@@ -195,7 +195,11 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   and falls back to `thinking` when the snapshot carries no such option: Vibe keeps the historical id today, so the
   lookup is by category rather than by name. Vibe persists model and thinking as the user's defaults (documented, §6).
 - The first prompt of a Vibe session carries the OpenCode system/role instructions for the task, followed by the user
-  input, in a system block that opens with the plugin's own note (§4.6). Later prompts carry every user input admitted
+  input, in a system block that opens with the plugin's own note (§4.6). The model therefore sees two system inputs:
+  Vibe's own system prompt, which the plugin leaves as Mistral ships it — it never sets `system_prompt_id`, which
+  would switch off the per-model tuning in `model_system_prompts` — and OpenCode's, which ACP cannot append to it (no
+  system-append call: [mistralai/mistral-vibe#1703](https://github.com/mistralai/mistral-vibe/issues/1703)) and so
+  travels in the user turn inside `<opencode-system>`. Later prompts carry every user input admitted
   since the last delivered one, in order (normally one message).
   Vibe keeps the history, so the provider-side prefix cache is reused. The forwarded instructions omit the
   `Instructions from: <path>` blocks for the two `AGENTS.md` files Vibe loads itself — the session directory's own, and
@@ -1144,7 +1148,8 @@ tool and that the model was told to use OpenCode's, and the turn continues. Both
 still be attempted, and the skill the c3 live run asked for failed the runtime's argument check before the approval gate
 that would have denied it, so reading only `tool_denied` took a call that never ran for one that had. A call that
 completed means a layer above the environment let it through — an agent profile's `enabled_tools`, or an enforced
-organisation/admin config — so the turn cannot continue: the part says what ran, `strayRan` reaches the session as its
+organisation/admin config — and any other `failed` code is treated the same way, as a call that ran: neither is a
+refusal the runtime judged, so the turn cannot continue: the part says what ran, `strayRan` reaches the session as its
 error and a surface as a toast, and the turn is fenced. An ask that arrives before that terminal update is answered
 rejected inside the plugin, without a
 `ctx.permission.assert` and without reaching the user, and the turn stops the same way with `strayAsked`. The runtime tools are exempt by name: `OPENCODE_META_TOOLS` holds `search_tool_functions` and
