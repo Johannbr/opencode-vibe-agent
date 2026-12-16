@@ -470,6 +470,13 @@ async function main() {
   const pluginOptions = { binary: vibeAcp, bridgeBinary }
   if (hostTools !== undefined) pluginOptions.hostTools = hostTools
   if (args.toolMode !== undefined) pluginOptions.toolMode = args.toolMode
+  // The mid-session switch target: its own system text, but the session's model, so the second
+  // prompt still routes to this provider. An absent agent is an absent key, not an empty entry.
+  const secondAgentConfig = {}
+  if (args.secondAgent !== undefined) {
+    secondAgentConfig[args.secondAgent] = { model: modelRef(sessionModel) }
+    if (args.secondAgentInstructions !== undefined) secondAgentConfig[args.secondAgent].system = args.secondAgentInstructions
+  }
   writeJson(configFile, {
     model: modelRef(sessionModel),
     plugins: [{ package: WIN(tapDir), options: pluginOptions }],
@@ -488,16 +495,7 @@ async function main() {
       // The agent's own instructions sit last in OpenCode's system prompt, after the
       // repository instructions: the ordering the de-dup must not truncate.
       build: { model: modelRef(sessionModel), ...(args.agentInstructions === undefined ? {} : { system: args.agentInstructions }) },
-      // The mid-session switch target: its own system text, but the session's model, so the
-      // second prompt still routes to this provider.
-      ...(args.secondAgent === undefined
-        ? {}
-        : {
-            [args.secondAgent]: {
-              model: modelRef(sessionModel),
-              ...(args.secondAgentInstructions === undefined ? {} : { system: args.secondAgentInstructions }),
-            },
-          }),
+      ...secondAgentConfig,
       plan: { model: UTILITY_MODEL },
       explore: { model: UTILITY_MODEL },
     },
@@ -767,12 +765,14 @@ async function main() {
     const parentMessages = async () => (await api("GET", `/session/${parentId}/message`)).json?.data ?? []
     // How a turn's final text is read back, and what summary.json keeps about each prompt.
     const messageId = (message) => message?.info?.id ?? message?.id
-    const messageText = (message) =>
-      (message?.parts ?? message?.content ?? [])
-        .filter((part) => part?.type === "text" && typeof part.text === "string")
-        .map((part) => part.text)
-        .join("\n")
-        .trim()
+    const messageText = (message) => {
+      let text = ""
+      for (const part of message?.parts ?? message?.content ?? []) {
+        if (part?.type !== "text" || part.text === undefined || part.text === null) continue
+        text += (text.length === 0 ? "" : "\n") + String(part.text)
+      }
+      return text.trim()
+    }
     const knownMessageIDs = (messages) => new Set(messages.map(messageId).filter((id) => id !== undefined))
     const finalText = (messages, known) => {
       const fresh = messages.filter((message) => (message?.type ?? message?.role) === "assistant" && !known.has(messageId(message)))
