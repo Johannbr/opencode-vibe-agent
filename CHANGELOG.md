@@ -61,7 +61,7 @@ All notable changes to this project are documented here. The format follows
   role and instructions on every request, so a session whose block changed — a different agent, different instructions,
   a different skills catalogue, this plugin's own note naming a different set of tools — receives the current block
   ahead of the user input, opened with `This block replaces the earlier one sent in this session.`. A compaction this
-  plugin performs, one it mirrors at the next turn, and Vibe's own (seen as its context gauge emptying) all earn the
+  plugin performs, one it mirrors at the next turn, and Vibe's own (reported as its compaction checkpoint) all earn the
   same re-send, because the context no longer holds the earlier copy. The tools the note names are sorted, so a host
   that reorders them is not a change; the record is memory only, so a plugin restart sends one block and claims
   nothing about replacing it.
@@ -79,9 +79,8 @@ All notable changes to this project are documented here. The format follows
 
 - In `"opencode"` mode, a model still reaches for one of Vibe's own tools about once a run. That call is refused
   before it runs, leaves one failed part, and the turn continues with the bridged tool.
-- A Vibe compaction inside a turn can be missed. The context gauge falling to zero is the plugin's only notice, and the
-  next model call may already report a non-zero reading, so the `<opencode-system>` block is not re-sent until it
-  changes or a later reading falls to zero.
+- A runtime that sends no compaction checkpoint gives no notice of Vibe's own compaction, so the `<opencode-system>`
+  block is not re-sent after one.
 - In `"opencode"` mode, the `<available_skills>` rewrite matches OpenCode 2.5.1's `skill tool` wording. A host that
   rewords it leaves the catalogue naming a tool the session does not have, and a call to Vibe's own `skill` costs one
   failed part.

@@ -121,9 +121,7 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
   next request in that location spawns a child or asks for a spare exactly as it does after a spare that exited, so
   what the retirement costs is one cold start there and nothing else. It is one idle process per activation until then
   (README).
-- One persistent ACP session per OpenCode session (`session/new`, `cwd` = the session directory). The entry's context
-  gauge starts without a reading here: the `used: 0` a new session reports is one that has measured no call, not a
-  compaction that emptied it (§3.3).
+- One persistent ACP session per OpenCode session (`session/new`, `cwd` = the session directory).
   `clientCapabilities` advertises no fs or terminal, so Vibe keeps its native tools and reaches the workspace only
   through the tools it contains itself. The one capability this client can advertise is `elicitation.form`, and only
   when the child can show that form in OpenCode's own question dock (§4.7): it is a UI, not an action Vibe takes through
@@ -344,24 +342,30 @@ session: the plugin sends `/compact`, once per checkpoint, before the turn's pro
 the history the checkpoint describes, so Vibe's context and prompt cache survive the host's compaction instead of being
 rebuilt from the host's summary. A `/compact` the hook already ran for that checkpoint is skipped, and only a `/compact`
 Vibe accepted is a checkpoint's mirror, so one it refused is asked for again on the next turn rather than leaving the
-session uncompacted for as long as the host shows that checkpoint. A compaction also empties the context gauge Vibe
-reports: `usage_update.used` is the newest call's measured context (`_context_tokens`,
-`vibe/app_server/_unified_harness_backend_adapter.py:31131-31140`, sent as `stats.context_tokens` at
-`vibe/acp/agent.py:2336`). A zero reaches the client two ways in 3.2.3, and only the second is a compaction:
-`session/new` and `session/load` report zero for a session that has measured no call yet (`_snapshot_stats`, same file,
-31143-31154, sent from `vibe/acp/agent.py:833,879`), and a compaction resets the reading to zero
-(`vibe/app_server/_session_api_session.py:826-830`, and
-`test_unified_stats_empty_the_gauge_when_a_compaction_bills_nothing`). A later snapshot that measured no call is not a
-third: it holds the last reading rather than zeroing it (`_advance_stats`, same file, 29164-29181, and
-`test_unified_stats_hold_the_context_gauge_without_context_usage`). The plugin drops its own reading when a fresh Vibe
-session starts (§3.1), so the first zero is never read as a compaction. vibe-acp forwards no compaction event, so a
-reading that falls to zero after a measurement is the plugin's only notice of a compaction neither the hook nor the
-mirror saw, and the next prompt sends the `<opencode-system>` block again (§3.2) as it does after the two the plugin
-performs itself.
-A compaction inside a turn can be missed: a model call made after one may already report a non-zero reading, so the zero
-does not reach the client and the block waits until it changes or a later reading falls to zero. On the one path that ran
-live, Vibe kept the first message, so a miss there costs little; a mid-turn automatic compaction was not observed, so its
-cost is unmeasured.
+session uncompacted for as long as the host shows that checkpoint.
+
+Vibe's own compaction is read from the checkpoint Vibe projects for it, in both modes:
+`PublicCheckpointEntry(kind="compaction", message="Compacting context")`
+(`vibe/app_server/_projector.py:468-515`) crosses ACP as a `tool_call` with `status: "in_progress"` and then a
+`tool_call_update` with `status: "completed"`, both carrying `_meta.checkpoint_kind: "compaction"` and `kind: "think"`,
+and no `_meta.tool_name` (`vibe/acp/session_updates.py:813-849`). The session update stream reads that pair in
+`update()` before the branches that stream a turn (`isCompactionCheckpoint`, `src/acp/sessions.ts`): it is session
+bookkeeping and never a tool call, so it reaches neither `track` nor the stray-call judgement, and it streams no part.
+Only a terminal success counts — `status: "completed"` and, when `rawOutput` is an object, `outcome` absent or
+`"compacted"` and `error` absent or null. 3.2.3 sends `summaryLength`, `oldSessionId` and `newSessionId` and no
+outcome; a runtime that reports one sends `"compacted"`, and `"failed"`, `"cancelled"` and a non-null `error` describe
+a compaction that left the context as it was. One checkpoint counts once, keyed on its `toolCallId`, which guards a
+completion delivered twice. A `session/load` replay arrives as one `tool_call` at the entry's end status, not as the
+`tool_call_update` a completion needs, so it is not counted — the block a restart sends covers it (§3.2). The
+`/compact` the hook sends passes its capture's call id to the same counter, so a checkpoint both paths see counts once;
+the `/compact` command's own pair — no `_meta`, title `Compacting conversation history...` — carries no checkpoint and
+stays the hook's path. The count is what `vibeCompacted` increments in `entry.compactions`, and the next prompt compares
+it against the count its block was sent at and sends the `<opencode-system>` block again when it moved (§3.2), as it
+does after the two compactions the plugin performs itself.
+
+A runtime that sends no compaction checkpoint gives no notice of its own compaction, so the block is not re-sent after
+one and the session keeps instructions the compaction may have dropped. That is the only remaining compaction limit.
+
 The direction back does not exist: Vibe compacts inside a prompt and OpenCode's runner compacts between steps, no plugin
 surface starts a host compaction from inside a turn, and one that did would compact the history the running request is
 delivering (§6).

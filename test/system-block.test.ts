@@ -10,7 +10,7 @@ import type { LanguageModelV3FunctionTool, LanguageModelV3Prompt } from "@ai-sdk
 import { STORAGE_SESSION } from "../src/config.ts"
 import { SYSTEM_REPLACES } from "../src/model/prompt.ts"
 import { compactionAnswer } from "../src/plugin.ts"
-import { conversation, harness, userPrompt, type Harness } from "./lib/harness.ts"
+import { conversation, harness, toolCalls, toolResults, userPrompt, type Harness } from "./lib/harness.ts"
 
 const SYSTEM = "You are OpenCode."
 
@@ -29,6 +29,20 @@ function layered(first: string, second: string, ...texts: string[]): LanguageMod
     { role: "system", content: second },
     ...conversation(...texts),
   ]
+}
+
+/** Drives turns `from`..`count` of one session, each adding one user message, under `system`. */
+async function driveTurns(h: Harness, count: number, system = SYSTEM, from = 1): Promise<void> {
+  const texts = ["one", "two", "three", "four"]
+  for (let turn = from; turn <= count; turn += 1) {
+    await h.drive({ prompt: request(system, ...texts.slice(0, turn)) })
+  }
+}
+
+/** Nothing compacted, so turn three carried the message alone and no note was written. */
+function expectNoResend(h: Harness): void {
+  expect(h.prompts()[2]).toBe("<user>\nthree\n</user>")
+  expect(h.events.some((entry) => entry.event === "system.resent")).toBe(false)
 }
 
 /** What each `system.resent` note said, in order: the reason and whether a block was replaced. */
@@ -69,34 +83,29 @@ function scripted(): Harness {
 }
 
 /**
- * A session seeded with `SYSTEM` whose second turn measures Vibe's context, then empties the
- * gauge the way a compaction does. `compactedFirst` runs the plugin's own `/compact` before
- * that turn, so the turn that restores the block compacts once more while it runs.
+ * A session seeded with `SYSTEM` whose second turn carries Vibe's automatic compaction
+ * checkpoint: the start while the summary runs, then the terminal update this case names. No
+ * terminal update leaves a checkpoint that only started.
  */
-async function measured(compactedFirst = false): Promise<Harness> {
-  const h = harness({
-    turns: [
-      [{ text: "a" }],
-      [
-        { usage: { used: 1200, promptTokens: 100, completionTokens: 10 } },
-        { usage: { used: 0, promptTokens: 200, completionTokens: 20 } },
-        { text: "b" },
+function checkpointed(
+  terminal?: { readonly status?: string; readonly carrier?: "tool_call" | "tool_call_update"; readonly rawOutput?: unknown },
+  options: Parameters<typeof harness>[1] = {},
+): Harness {
+  return harness(
+    {
+      turns: [
+        [{ text: "a" }],
+        [
+          { checkpoint: { id: "cp-1" } },
+          ...(terminal === undefined ? [] : [{ checkpoint: { id: "cp-1", ...terminal } }]),
+          { text: "b" },
+        ],
+        [{ text: "c" }],
+        [{ text: "d" }],
       ],
-      [{ text: "c" }],
-      [{ text: "d" }],
-    ],
-    compact: { summary: "Vibe remembered one." },
-  })
-  await h.drive({ prompt: request(SYSTEM, "one") })
-  if (compactedFirst) await compacted(h, "one")
-  await h.drive({ prompt: request(SYSTEM, "one", "two") })
-  return h
-}
-
-/** The two requests after it: the one owed the block, and the one that is not. */
-async function following(h: Harness): Promise<void> {
-  await h.drive({ prompt: request(SYSTEM, "one", "two", "three") })
-  await h.drive({ prompt: request(SYSTEM, "one", "two", "three", "four") })
+    },
+    options,
+  )
 }
 
 describe("the system block after a session's first prompt", () => {
@@ -228,9 +237,8 @@ describe("the system block after a session's first prompt", () => {
   test("a changed block is not sent a third time when nothing changed after it", async () => {
     const h = scripted()
     const changed = "You are the research subagent."
-    await h.drive({ prompt: request(SYSTEM, "one") })
-    await h.drive({ prompt: request(changed, "one", "two") })
-    await h.drive({ prompt: request(changed, "one", "two", "three") })
+    await driveTurns(h, 1)
+    await driveTurns(h, 3, changed, 2)
     const sent = h.prompts()
     expect(sent[1]!.startsWith(REOPENED)).toBe(true)
     expect(sent[2]).toBe("<user>\nthree\n</user>")
@@ -254,54 +262,128 @@ describe("the system block after a Vibe compaction", () => {
     expect(after).toContain(SYSTEM)
     expect(after.endsWith("<user>\nthree\n</user>")).toBe(true)
     expect(sent[4]).toBe("<user>\nfour\n</user>")
+    // Exactly one: the hook's `/compact` counted once, and the turn that carried the block
+    // after it did not count again.
+    expect(h.events.filter((entry) => entry.event === "system.resent")).toMatchObject([
+      { data: { reason: "compacted", replaces: true } },
+    ])
     // Still one Vibe session: a compaction is not a lineage boundary.
     expect(h.entries("recv").filter((entry) => entry.method === "session/new")).toHaveLength(1)
     await h.dispose()
   })
 
-  test("a context gauge that empties after a measurement re-sends the block", async () => {
-    const h = await measured()
-    await following(h)
-    const sent = h.prompts()
-    // Vibe forwards no compaction event; the emptied gauge is the only notice (§3.3).
-    expect(sent[2]!.startsWith(REOPENED)).toBe(true)
-    expect(sent[3]).toBe("<user>\nfour\n</user>")
-    expect(h.events.filter((entry) => entry.event === "system.resent")).toMatchObject([
-      { data: { reason: "compacted", replaces: true } },
-    ])
+  test.each(["vibe", "opencode"] as const)(
+    "a successful compaction checkpoint re-sends the block once in %s mode, and is no part",
+    async (mode) => {
+      const h = checkpointed(
+        {
+          status: "completed",
+          rawOutput: { summaryLength: 40, oldSessionId: "vibe-1", newSessionId: "vibe-2" },
+        },
+        mode === "vibe" ? {} : { hostTools: [], toolMode: mode },
+      )
+      await h.ready()
+      await driveTurns(h, 1)
+      const parts = await h.drive({ prompt: request(SYSTEM, "one", "two") })
+      // A wire-shape guard, not this branch's proof: `track` would drop the checkpoint anyway,
+      // because it carries no `_meta.tool_name`. The re-send asserted below is what proves the
+      // branch ran.
+      expect(toolCalls(parts)).toEqual([])
+      expect(toolResults(parts)).toEqual([])
+      await driveTurns(h, 4, SYSTEM, 3)
+      const sent = h.prompts()
+      expect(sent[2]!.startsWith(REOPENED)).toBe(true)
+      expect(sent[2]).toContain(SYSTEM)
+      expect(sent[2]!.endsWith("<user>\nthree\n</user>")).toBe(true)
+      expect(sent[3]).toBe("<user>\nfour\n</user>")
+      // Once: the completion is the count, and the start beside it is not a second one.
+      expect(h.events.filter((entry) => entry.event === "system.resent")).toMatchObject([
+        { data: { reason: "compacted", replaces: true } },
+      ])
+      await h.dispose()
+    },
+  )
+
+  test.each([
+    ["a checkpoint that only started", undefined],
+    [
+      "a completion that failed",
+      { status: "completed", rawOutput: { outcome: "failed", error: { code: "compaction_failed" } } },
+    ],
+    ["a completion that was cancelled", { status: "completed", rawOutput: { outcome: "cancelled" } }],
+    [
+      "a completion carrying an error",
+      { status: "completed", rawOutput: { summaryLength: 0, error: { code: "compaction_failed" } } },
+    ],
+  ] as const)("%s re-sends nothing", async (_label, terminal) => {
+    const h = checkpointed(terminal)
+    await driveTurns(h, 3)
+    // Nothing emptied the context, so the block the seed carried is still the one Vibe holds.
+    expectNoResend(h)
     await h.dispose()
   })
 
-  test("a fresh Vibe session's zero is not a compaction", async () => {
+  test("a completion delivered twice counts once", async () => {
+    const delivered = [
+      { checkpoint: { id: "cp-1" } },
+      { checkpoint: { id: "cp-1", status: "completed", rawOutput: { summaryLength: 40 } } },
+    ]
     const h = harness({
-      turns: [
-        [{ text: "a" }],
-        [{ usage: { used: 1200, promptTokens: 100, completionTokens: 10 } }, { text: "b" }],
-        [{ text: "c" }],
-        [{ text: "d" }],
-      ],
+      turns: [[{ text: "a" }], [...delivered, { text: "b" }], [...delivered, { text: "c" }], [{ text: "d" }]],
     })
-    await h.drive({ prompt: request(SYSTEM, "one") })
-    await h.drive({ prompt: request(SYSTEM, "one", "two") })
-    // An edited first message is a new lineage: the fresh Vibe session has measured no call,
-    // so its `session/new` reports `used: 0`, which is not the compaction that reading means.
-    await h.drive({ prompt: request(SYSTEM, "uno", "three") })
-    expect(h.entries("recv").filter((entry) => entry.method === "session/new")).toHaveLength(2)
-    expect(h.events.some((entry) => entry.event === "compaction.usage-reset")).toBe(false)
-    expect(h.events.some((entry) => entry.event === "system.resent")).toBe(false)
-    // The seed carried the block, so the turn after it carries none.
-    await h.drive({ prompt: request(SYSTEM, "uno", "three", "four") })
-    expect(h.prompts().at(-1)).toBe("<user>\nfour\n</user>")
+    await driveTurns(h, 4)
+    const sent = h.prompts()
+    // One checkpoint, one restored block: the same completion arriving a second time is not a
+    // second compaction (§3.3).
+    expect(sent[2]!.startsWith(REOPENED)).toBe(true)
+    expect(sent[3]).toBe("<user>\nfour\n</user>")
+    expect(h.events.filter((entry) => entry.event === "system.resent")).toHaveLength(1)
+    await h.dispose()
+  })
+
+  test("a completed checkpoint in the replay shape does not count", async () => {
+    const h = checkpointed({
+      status: "completed",
+      carrier: "tool_call",
+      rawOutput: { summaryLength: 40, oldSessionId: "vibe-1", newSessionId: "vibe-2" },
+    })
+    await driveTurns(h, 3)
+    // This models the shape a `session/load` replay carries rather than performing a load: one
+    // `tool_call` with the row's end status and its details in `rawInput`
+    // (`vibe/acp/session_updates.py:142-158`), never a completion update. Only a completion
+    // counts, so nothing here owes a re-send.
+    expectNoResend(h)
     await h.dispose()
   })
 
   test("a compaction during the turn that sent the block still owes the next prompt", async () => {
-    const h = await measured(true)
-    await following(h)
+    const h = harness({
+      turns: [
+        [{ text: "a" }],
+        [
+          { checkpoint: { id: "cp-1" } },
+          {
+            checkpoint: {
+              id: "cp-1",
+              status: "completed",
+              rawOutput: { outcome: "compacted", summaryLength: 12 },
+            },
+          },
+          { text: "b" },
+        ],
+        [{ text: "c" }],
+        [{ text: "d" }],
+      ],
+    })
+    const changed = "You are the research subagent."
+    await driveTurns(h, 1)
+    // The block changed on this turn, so this turn sends it — and the compaction that may drop
+    // it runs while this same turn is live, after the block was written into the prompt.
+    await driveTurns(h, 4, changed, 2)
     const sent = h.prompts()
+    expect(sent[1]!.startsWith(REOPENED)).toBe(true)
     expect(sent[2]!.startsWith(REOPENED)).toBe(true)
-    expect(sent[3]!.startsWith(REOPENED)).toBe(true)
-    expect(sent[4]).toBe("<user>\nfour\n</user>")
+    expect(sent[3]).toBe("<user>\nfour\n</user>")
     await h.dispose()
   })
 

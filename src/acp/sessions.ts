@@ -101,7 +101,6 @@ import {
   countsFromResponse,
   countsFromUpdate,
   finishReason,
-  gaugeFromUpdate,
   lastCallUsage,
   sameCounts,
   withOutput,
@@ -844,22 +843,21 @@ interface Entry {
   system?: string
   /**
    * How many times Vibe was seen to compact this session (§3.3): the hook's `/compact`, the
-   * mirror's, and the context gauge a compaction empties each count. A block sent before one
-   * may be gone with the context, which is what `systemSentAt` tells apart from a block sent
-   * after it.
+   * mirror's, and Vibe's own checkpoint each count. A block sent before one may be gone with
+   * the context, which is what `systemSentAt` tells apart from a block sent after it.
    */
   compactions?: number
   /** The `compactions` count at which `system` was sent to the session. */
   systemSentAt?: number
   /**
-   * The context gauge's last reading (`usage_update.used`, §3.6). A measurement that falls to
-   * zero is a compaction emptying the gauge — an unmeasured snapshot holds it instead
-   * (`_advance_stats`, `vibe/app_server/_unified_harness_backend_adapter.py:29164-29181`) — and
-   * that reading is the only compaction notice a runtime that forwards no compaction event
-   * gives (§3.3). A fresh Vibe session clears it: the `used: 0` it opens with is a session that
-   * measured no call (§3.1).
+   * The compaction checkpoints already counted (§3.3), by the `toolCallId` Vibe announced one
+   * with: the start and the completion share that id, so a completion delivered twice counts
+   * once. A `session/load` replay carries the row as a single `tool_call` with its end status
+   * (`vibe/acp/session_updates.py:142-158`), which is never counted. Memory only, and that
+   * costs nothing: after a restart the block a compaction may have dropped is sent again
+   * anyway, because this entry's `system` is gone with it (§3.2).
    */
-  contextUsed?: number
+  compactedCheckpoints?: Set<string>
   /**
    * The dropped pictures this session has already named, keyed by file and reason. A later
    * turn that re-sends the same history finds them here and says nothing again (§3.2).
@@ -1996,7 +1994,7 @@ export class Sessions {
       if (captured !== undefined) return captured
       // The command answered, so Vibe did compact: record it even though the runtime did
       // not disclose the text. The next turn must not compact the session a second time.
-      this.markCompacted(entry)
+      this.markCompacted(entry, capture.callId)
       this.note("session.compact.no-summary", { sessionID: entry.sessionID })
       return { reason: "missing-summary" }
     } finally {
@@ -2013,7 +2011,7 @@ export class Sessions {
   ): CompactAttempt | undefined {
     const summary = capture.summary?.trim()
     if (summary === undefined || summary.length === 0) return undefined
-    this.markCompacted(entry)
+    this.markCompacted(entry, capture.callId)
     entry.compacted = { summary, keys: messages.map(messageKey), covered: messages.length }
     this.note("session.compacted", { sessionID: entry.sessionID, covered: messages.length })
     return { summary }
@@ -2058,11 +2056,11 @@ export class Sessions {
   }
 
   /** Records the delivered lineage a successful `/compact` covered (§3.3). */
-  private markCompacted(entry: Entry): void {
+  private markCompacted(entry: Entry, checkpointId?: string): void {
     if (entry.seen !== undefined) entry.compactedSeen = entry.seen
     // Vibe compacted, so the context may no longer hold the block the first prompt carried:
     // the next prompt sends it again (§3.2).
-    this.vibeCompacted(entry)
+    this.vibeCompacted(entry, checkpointId)
   }
 
   /**
@@ -2133,10 +2131,27 @@ export class Sessions {
   /**
    * Records that Vibe compacted this session (§3.3), which is what makes the next prompt send
    * the `<opencode-system>` block again (§3.2). Counted rather than flagged: a turn that sent
-   * the block before this compaction must not be read as having covered it.
+   * the block before this compaction must not be read as having covered it. A checkpoint id is
+   * counted once: its start and its completion share it, and a completion delivered twice must
+   * not count twice. A replay on `session/load` is one `tool_call`, which does not count.
    */
-  private vibeCompacted(entry: Entry): void {
+  private vibeCompacted(entry: Entry, checkpointId?: string): void {
+    if (checkpointId !== undefined) {
+      const counted = (entry.compactedCheckpoints ??= new Set())
+      if (counted.has(checkpointId)) return
+      counted.add(checkpointId)
+    }
     entry.compactions = (entry.compactions ?? 0) + 1
+  }
+
+  /**
+   * Counts the compaction one checkpoint update reports (§3.3), when it reached a terminal
+   * success: a start has run nothing, a replay is a `tool_call`, and a failure left the
+   * context as it was. `vibeCompacted` keys the count by the id both updates carry.
+   */
+  private recordCheckpoint(entry: Entry, update: Notification): void {
+    const checkpointId = isString(update.toolCallId) ? update.toolCallId : undefined
+    if (checkpointId !== undefined && checkpointSucceeded(update)) this.vibeCompacted(entry, checkpointId)
   }
 
   /**
@@ -4440,10 +4455,6 @@ export class Sessions {
       // The host-tool bridge is declared here when the option is on; otherwise
       // the wire is exactly what it always was: `mcpServers: []`.
       const servers = this.bridge?.servers(entry.sessionID) ?? []
-      // The gauge starts empty here too, and before the answer: `session/new` reports
-      // `used: 0` because the session has measured no call, not as the compaction a reset from
-      // a reading would mean, and that update can land while `newSession` is still awaited.
-      entry.contextUsed = undefined
       const created = await client.newSession(entry.cwd, servers)
       this.trust(entry, created)
       entry.vibeSessionId = created.sessionId
@@ -4831,6 +4842,12 @@ export class Sessions {
     if (entry.compact !== undefined) this.captureCompaction(entry, entry.compact, update)
     const live = entry.live
     const kind = update.sessionUpdate
+    // Vibe's own compaction checkpoint is bookkeeping about the session rather than a call of
+    // a turn (§3.3): it is read here, before the title and usage branches, the load replay and
+    // `track`, so a compaction outside a turn is recorded and no tool part is ever streamed for
+    // it. Only the count moves — the checkpoint is Vibe's, not a host checkpoint this session
+    // has consumed, so what `/compact` booked for a later request stays as it was.
+    const checkpoint = isCompactionCheckpoint(update)
     // A session reopened on a turn Vibe still calls running keeps forwarding that abandoned
     // turn while it is torn down — its chunks, its tool calls, its plan and its counters
     // (`vibe/acp/agent.py:857-861,898-901`) — and nothing in an ACP update names the turn it
@@ -4840,7 +4857,12 @@ export class Sessions {
     // still lands, because it describes the session and neither turn. The load replay is
     // behind us by then, so nothing this turn needs is dropped with them.
     if (live?.recovering === true && (kind === undefined || TURN_UPDATES.has(kind))) {
-      this.note("turn.orphan_update", { sessionID: entry.sessionID, update: kind })
+      // A checkpoint is exempt from the drop for what it says about the session, and not from
+      // what the recovery is still deciding: the turn this window is waiting out may be the one
+      // it came from, so its arrival is no acceptance of the prompt, it settles no durable
+      // acknowledgement and it fires no steer. The compaction itself is real either way.
+      if (checkpoint) this.recordCheckpoint(entry, update)
+      else this.note("turn.orphan_update", { sessionID: entry.sessionID, update: kind })
       return
     }
     // The first notification that can only follow an accepted prompt is Vibe's own
@@ -4854,6 +4876,10 @@ export class Sessions {
     // notification proves is exactly what makes the cancel safe to send. A steer the host
     // cancelled in the meantime left the record, and an empty one fires nothing.
     if (live?.steer !== undefined) this.steer(live)
+    if (checkpoint) {
+      this.recordCheckpoint(entry, update)
+      return
+    }
     // A title Vibe reports for its own session (§3.3). It is decoded here, at the
     // notification boundary, so an update that carries no title text says nothing.
     if (update.sessionUpdate === "session_info_update") {
@@ -4863,19 +4889,6 @@ export class Sessions {
     }
     if (update.sessionUpdate === "usage_update") {
       this.bill(entry, update)
-      // A compaction empties Vibe's context gauge, and no ACP event says so: an unmeasured
-      // snapshot holds the last reading rather than zeroing it, so a reading that falls to
-      // zero is the compaction that emptied it
-      // (`_advance_stats`, `vibe/app_server/_unified_harness_backend_adapter.py:29164-29181`). A compaction the
-      // hook and the mirror never saw is still one the block has to follow (§3.2).
-      const gauge = gaugeFromUpdate(update)
-      if (gauge !== undefined) {
-        if (gauge === 0 && (entry.contextUsed ?? 0) > 0) {
-          this.vibeCompacted(entry)
-          this.note("compaction.usage-reset", { sessionID: entry.sessionID, used: entry.contextUsed })
-        }
-        entry.contextUsed = gauge
-      }
       const counts = countsFromUpdate(update)
       if (counts === undefined) return
       // A `usage_update` carries the session's cumulative counters. Before this
@@ -6634,6 +6647,44 @@ function contentOf(update: Record<string, unknown>): string | undefined {
 function toolName(update: Record<string, unknown>): string | undefined {
   const meta = update._meta as { tool_name?: unknown } | undefined
   return typeof meta?.tool_name === "string" && meta.tool_name.length > 0 ? meta.tool_name : undefined
+}
+
+/**
+ * Whether an update is Vibe's own compaction checkpoint rather than a tool call (§3.3). The
+ * checkpoint row (`_projector.py:468-515`) is projected as a `tool_call` and a
+ * `tool_call_update` that carry `_meta.checkpoint_kind: "compaction"`, `kind: "think"` and no
+ * `_meta.tool_name` (`vibe/acp/session_updates.py:813-849`), which is how the pair is told from
+ * a native call and from the `/compact` command's own pair, which carries no `_meta` at all.
+ */
+function isCompactionCheckpoint(update: Notification): boolean {
+  const kind = update.sessionUpdate
+  if (kind !== "tool_call" && kind !== "tool_call_update") return false
+  // SAFETY: `_meta` is an untyped extension bag. A value that is not an object carries no
+  // `checkpoint_kind`, and a property read on a primitive answers `undefined` rather than
+  // throwing, so this claims a name only: the value stays `unknown` and the comparison alone
+  // interprets it.
+  const meta = update._meta as { checkpoint_kind?: unknown } | undefined
+  return meta?.checkpoint_kind === "compaction"
+}
+
+/**
+ * Whether a compaction checkpoint reached a terminal success (§3.3). Only the completion of
+ * a checkpoint counts: a start has run nothing, and a `session/load` replay is a single
+ * `tool_call` carrying the end status, which is not a completion update. Of the completions,
+ * `rawOutput` names the outcome — `"compacted"` on the runtime that reports it, absent on
+ * 3.2.3, which sends `summaryLength`, `oldSessionId` and `newSessionId` — while `"failed"`,
+ * `"cancelled"` and an `error` object describe a compaction that left the context as it was
+ * (the statuses the checkpoint variants declare, `acp/schema.py:4346-4379,4381-4389`).
+ */
+function checkpointSucceeded(update: Notification): boolean {
+  if (update.sessionUpdate !== "tool_call_update") return false
+  if (update.status !== "completed") return false
+  // SAFETY: `rawOutput` is the outcome bag when Vibe sends one. A primitive or null carries
+  // neither field and a property read on it answers `undefined`, so this claims names only:
+  // `outcome` and `error` stay `unknown` and are compared, not trusted.
+  const details = update.rawOutput as { outcome?: unknown; error?: unknown } | null | undefined
+  if (details?.outcome !== undefined && details.outcome !== "compacted") return false
+  return details?.error === undefined || details.error === null
 }
 
 /** The text a terminal update carries: its ACP content blocks, then `rawOutput`. */

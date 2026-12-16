@@ -181,7 +181,7 @@ ACP has no system append ([mistral-vibe#1703](https://github.com/mistralai/mistr
 opens with a short note on where the model runs, which of OpenCode's tools it can reach — naming the bridged tool that
 replaces each Vibe builtin — and points the catalogue's `<available_skills>` at the bridged `skill` loader; a prompt
 carries it again when it changed, one sentence saying it replaces the earlier one, and after a compaction — Vibe's own
-included, seen as its context gauge emptying. The record is memory only, so a plugin restart re-sends it once
+included, reported as its compaction checkpoint. The record is memory only, so a plugin restart re-sends it once
 ([ARCHITECTURE §3.2](docs/ARCHITECTURE.md#32-turns), [§4.6](docs/ARCHITECTURE.md#46-host-tool-bridge-on-by-default)).
 A request that passes no `subagent` leaves the session with no delegation tool at all, which is said once as
 `tools.no-delegation`.
@@ -1026,9 +1026,8 @@ session the host's history stands for.
   `agents.title.model` keeps its own answer. OpenCode's compaction request is answered by the plugin's own `compaction`
   hook — with Vibe's summary — so `agents.compaction.model` no longer has to point at a non-Vibe model
   ([Titles and compaction need no other model](#titles-and-compaction-need-no-other-model)).
-- **A Vibe compaction inside a turn can be missed.** The context gauge falling to zero is the plugin's only notice of a
-  compaction, so one whose next model call already reports a non-zero reading goes unseen and the `<opencode-system>`
-  block is not re-sent until the block changes or a later reading falls to zero.
+- **A runtime that sends no compaction checkpoint gives no notice of Vibe's own compaction.** The `<opencode-system>`
+  block is not re-sent after one, so the session keeps instructions the compaction may have dropped.
 - **In `"opencode"` mode, the `<available_skills>` rewrite matches OpenCode 2.5.1's wording.** If OpenCode rewords
   "skill tool", the catalogue keeps naming a tool the session does not have, and a model that calls Vibe's own skill
   gets one failed part and the turn continues.

@@ -83,6 +83,14 @@
 //   { "call": { "id": "c1", "tool": "read_file", "input": { "filePath": "a" },
 //               "status": "completed", "text": "ok", "rawOutput": { "output": "…" } } }
 //   { "update": { "id": "c1", "status": "completed", "text": "ok" } }
+//   { "checkpoint": { "id": "cp1", "status": "completed",
+//                     "rawOutput": { "summaryLength": 40, "oldSessionId": "s1",
+//                                    "newSessionId": "s2" } } }
+//                                  // one update of Vibe's own compaction checkpoint: the
+//                                  // `tool_call` start by default, or the terminal
+//                                  // `tool_call_update` a `status` names; `carrier` forces
+//                                  // the `tool_call` a `session/load` replay sends. Both
+//                                  // carry `_meta.checkpoint_kind` and no `_meta.tool_name`
 //   { "plan": [ { "content": "…", "status": "in_progress", "priority": "high" } ] }
 //                                  // one `plan` notification: Vibe's todo list
 //   { "profile": { "model": "m2", "mode": "auto-approve" } }  // unsolicited switch
@@ -307,6 +315,22 @@ interface Step {
     /** The whole `rawOutput`, when the update needs more than that shorthand. */
     readonly rawOutput?: unknown
     readonly withInput?: { readonly tool: string; readonly input: unknown }
+  }
+  /**
+   * One update of Vibe's own compaction checkpoint (`_projector.py:468-515`), which the
+   * runtime projects as a `tool_call` while the summary runs and a `tool_call_update` when it
+   * settles, both carrying `_meta.checkpoint_kind` and no `_meta.tool_name`
+   * (`vibe/acp/session_updates.py:813-849`). `rawOutput` names the details an outcome sends:
+   * they travel in `rawOutput` on a `tool_call_update`, and in `rawInput` on a `tool_call`,
+   * which is the one `carrier` scripts for a `session/load` replay of a settled checkpoint.
+   * This is not `/compact`, which keeps its own scripted pair.
+   */
+  readonly checkpoint?: {
+    readonly id: string
+    readonly status?: string
+    /** Which update carries it; the default follows the status. */
+    readonly carrier?: "tool_call" | "tool_call_update"
+    readonly rawOutput?: unknown
   }
   /**
    * One `plan` notification: the todo list Vibe keeps for the turn. Every entry
@@ -1003,6 +1027,31 @@ async function runSteps(steps: ReadonlyArray<Step>, sessionId: string, promptId:
             : { content: [{ type: "content", content: { type: "text", text: call.text } }] }),
           ...(call.rawOutput === undefined ? undefined : { rawOutput: call.rawOutput }),
           _meta: { tool_name: call.tool },
+        },
+        sessionId,
+      )
+      continue
+    }
+    if (step.checkpoint !== undefined) {
+      const checkpoint = step.checkpoint
+      const status = checkpoint.status ?? "in_progress"
+      const start = (checkpoint.carrier ?? (status === "in_progress" ? "tool_call" : "tool_call_update")) === "tool_call"
+      // A `tool_call` carries its data in `rawInput` and never `rawOutput`: a start its context
+      // numbers, a replay the details the checkpoint settled with
+      // (`vibe/acp/session_updates.py:142-154`). Only a `tool_call_update` carries `rawOutput`.
+      const details = checkpoint.rawOutput ?? { currentContextTokens: 118_000, threshold: 120_000 }
+      update(
+        {
+          sessionUpdate: start ? "tool_call" : "tool_call_update",
+          toolCallId: checkpoint.id,
+          // The row's message while it runs, the settled one after it
+          // (`_projector.py:468-515`).
+          title: start ? "Compacting context" : "Context compacted",
+          kind: "think",
+          status,
+          ...(start ? { rawInput: details } : undefined),
+          ...(start || checkpoint.rawOutput === undefined ? undefined : { rawOutput: checkpoint.rawOutput }),
+          _meta: { checkpoint_kind: "compaction" },
         },
         sessionId,
       )
