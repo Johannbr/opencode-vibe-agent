@@ -31,6 +31,17 @@ All notable changes to this project are documented here. The format follows
 - **A `hostTools` value the mode cannot use is one warning, not a failed activation.** A name that Vibe already has (in
   `"vibe"` mode), an entry that is not a string, or a value that is not an array is reported and the key is read as
   absent, so the rest of the plugin still activates.
+- **The seed's note names the bridged tool for each Vibe builtin, and the forwarded skill catalogue names the bridged
+  loader.** An `"opencode"` session runs none of Vibe's tools, but the note named only the bridged set and forwarded
+  OpenCode's `<available_skills>` catalogue untouched: its sentences and its "use the `skill` tool" wording pointed at
+  a tool that child does not have, and a model reaching for `bash`, `read_file` or `skill` was never told the call it
+  could make instead. The note now maps each builtin the request offers a replacement for to that bridged tool, and
+  says Vibe's own tools do not exist there; under `<available_skills>` and in the catalogue's own wording, the loader
+  is named from the same bridge prefix, so a renamed bridge cannot leave text naming a tool that does not exist.
+  `"vibe"` mode forwards the block untouched.
+- **`shell` carries no timeout advice from this plugin.** The model reads OpenCode's own description: the call runs in
+  the foreground under OpenCode's timeout, and OpenCode moves it to the background on its own terms, so the seed no
+  longer asks for a `timeout` below 45000 ms.
 
 ### Added
 
@@ -46,6 +57,14 @@ All notable changes to this project are documented here. The format follows
 - **Every synthetic background result wakes the session, in both modes.** A shell command OpenCode moved to the
   background, a subagent, a code-mode job, a generated image or video all reach Vibe as the `<background-result …>`
   message they are, where 0.4.6 delivered only a subagent's.
+- **The `<opencode-system>` block is sent again when it changes or after a compaction.** OpenCode applies the agent's
+  role and instructions on every request, so a session whose block changed — a different agent, different instructions,
+  a different skills catalogue, this plugin's own note naming a different set of tools — receives the current block
+  ahead of the user input, opened with `This block replaces the earlier one sent in this session.`. A compaction this
+  plugin performs, one it mirrors at the next turn, and Vibe's own (seen as its context gauge emptying) all earn the
+  same re-send, because the context no longer holds the earlier copy. The tools the note names are sorted, so a host
+  that reorders them is not a change; the record is memory only, so a plugin restart sends one block and claims
+  nothing about replacing it.
 
 ### Fixed
 
