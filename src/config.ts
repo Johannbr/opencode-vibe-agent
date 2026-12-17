@@ -481,7 +481,7 @@ export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: str
         "tool's description before its first call."
       : opencodeHead(prefix, tools)
   if (skill === undefined) return head
-  return `${head} Load a listed skill by awaiting \`tools.${prefix}.skill\` in \`run_typescript\`; read ${skill} before delegating, asking, or tracking todos.`
+  return `${head} Load a listed skill by awaiting \`tools.${prefix}.skill({ id: '${skill}' })\` in \`run_typescript\`; read ${skill} before delegating, asking, or tracking todos.`
 }
 
 /**

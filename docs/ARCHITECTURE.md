@@ -1065,8 +1065,9 @@ the six `OPENCODE_TOOL_ENV` levers say (Q1, Q8,
 release that renames or adds a builtin needs that list updated. It adds the one thing a model cannot guess: a background
 result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
-child does not have, and gives the call form for it — awaiting `tools.mcp_opencode_host.skill` in `run_typescript` — as
-the note does; the seed and every re-send of the block name it the same way (§3.2). The rewrite matches OpenCode
+child does not have, and gives the call form for it — awaiting `tools.mcp_opencode_host.skill({ id })` in
+`run_typescript`, with the `<id>` the catalogue's entries carry — as the note does; the seed and every re-send of
+the block name it the same way (§3.2). The rewrite matches OpenCode
 2.5.1's exact `skill tool` wording, so a host that rewords it leaves those sentences naming a tool the child does not
 have. A model that calls Vibe's own `skill` makes a call Vibe refuses before it runs, and that refusal leaves one failed
 part. The detail stays in the

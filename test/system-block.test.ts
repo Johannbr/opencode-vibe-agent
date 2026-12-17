@@ -219,8 +219,8 @@ describe("the system block after a session's first prompt", () => {
     // `skill` tool of its own (ARCHITECTURE §4.6), and a bridged one is reached from a
     // `run_typescript` program rather than by a top-level call.
     expect(sent.startsWith(REOPENED)).toBe(true)
-    expect(sent).toContain("Load a listed skill by awaiting `tools.mcp_opencode_host.skill` in `run_typescript`.")
-    expect(sent).toContain("Use the mcp_opencode_host.skill tool to load a skill")
+    expect(sent).toContain("Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.")
+    expect(sent).toContain("Use the `tools.mcp_opencode_host.skill({ id })` to load a skill")
     expect(sent).not.toContain("Use the skill tool")
     await h.dispose()
   })

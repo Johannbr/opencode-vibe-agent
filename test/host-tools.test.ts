@@ -487,8 +487,8 @@ const BRIDGE_TOOLS =
   "This block's tools and skills are OpenCode's: reach them through your mcp_opencode_host tools, and read a bridged " +
   "tool's description before its first call."
 const BRIDGE_SKILL =
-  "Load a listed skill by awaiting `tools.mcp_opencode_host.skill` in `run_typescript`; read vibe-agent-host-tools " +
-  "before delegating, asking, or tracking todos."
+  "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: 'vibe-agent-host-tools' })` in " +
+  "`run_typescript`; read vibe-agent-host-tools before delegating, asking, or tracking todos."
 
 /** One seed case: what it is, the host tools it passes, the skill it registered, its note. */
 type SeedCase = [string, readonly string[] | undefined, string | undefined, string]
@@ -1840,8 +1840,8 @@ describe("the opencode tool mode", () => {
       "vibe-agent-host-tools",
       NOTE(
         "`tools.mcp_opencode_host.read` for `read_file`",
-        " Load a listed skill by awaiting `tools.mcp_opencode_host.skill` in `run_typescript`; read " +
-          "vibe-agent-host-tools before delegating, asking, or tracking todos.",
+        " Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: 'vibe-agent-host-tools' })` in " +
+          "`run_typescript`; read vibe-agent-host-tools before delegating, asking, or tracking todos.",
       ),
     ],
   ])("the seed's note names what is advertised: %s", async (_what, names, skill, note) => {
@@ -1883,12 +1883,12 @@ ${SYSTEM}`)])
     const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
     const rewritten = [
       "Skills provide specialized instructions and workflows for specific tasks.",
-      "Use the mcp_opencode_host.skill tool to load a skill when a task matches its description.",
+      "Use the `tools.mcp_opencode_host.skill({ id })` to load a skill when a task matches its description.",
       "The user may also invoke a skill directly. When that happens, its instructions appear in the " +
-        "conversation as a <skill_content> block, the same shape the mcp_opencode_host.skill tool returns. A skill " +
-        "that is already present this way does not need to be invoked again.",
+        "conversation as a <skill_content> block, the same shape the `tools.mcp_opencode_host.skill({ id })` " +
+        "returns. A skill that is already present this way does not need to be invoked again.",
       "<available_skills>",
-      "Load a listed skill by awaiting `tools.mcp_opencode_host.skill` in `run_typescript`.",
+      "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
       "  <skill>",
       "    <id>vibe-agent-host-tools</id>",
       "    <name>vibe-agent-host-tools</name>",
@@ -1933,7 +1933,7 @@ ${SYSTEM}`)])
         "Skills give you specialized instructions and workflows for particular tasks.",
         "Load one with the loader when a task matches its description.",
         "<available_skills>",
-        "Load a listed skill by awaiting `tools.mcp_opencode_host.skill` in `run_typescript`.",
+        "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
         "  <skill>",
         "    <id>vibe-agent-host-tools</id>",
         "    <name>vibe-agent-host-tools</name>",
@@ -1960,9 +1960,9 @@ ${SYSTEM}`)])
       ],
       [
         "Skills provide specialized instructions and workflows for specific tasks.",
-        "Use the mcp_opencode_host.skill tool to load a skill when a task matches its description.",
+        "Use the `tools.mcp_opencode_host.skill({ id })` to load a skill when a task matches its description.",
         "<available_skills>",
-        "Load a listed skill by awaiting `tools.mcp_opencode_host.skill` in `run_typescript`.",
+        "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
         "  <skill>",
         "    <id>shadcn:add-component</id>",
         "    <name>add-component</name>",
