@@ -122,9 +122,13 @@ interface CatalogCache {
 /**
  * How long a cached catalogue is trusted before discovery runs again (ARCHITECTURE §3.7).
  *
- * It bounds activation and the running process alike: the background tick sleeps exactly
- * this long between flights, so a host that lives for days re-discovers on the same clock a
- * host that restarted would.
+ * It bounds activation and the running process, in that order: a cache younger than this is
+ * served at activation, and the background tick sleeps this long from activation and again
+ * after each flight. The tick's first sleep is a full interval from activation rather than
+ * from the row's own `fetched`, so a process that served a nearly-expired row can hold one
+ * that is up to twice this old before the tick replaces it. Nothing here reads the row's
+ * timestamp to shorten that sleep: a tick that woke early would discover a runtime the host
+ * has just discovered.
  */
 const CATALOG_TTL_MS = 6 * 60 * 60 * 1000
 
@@ -833,13 +837,14 @@ export default Plugin.define({
       } else {
         warm()
       }
-      // The TTL that guards activation guards the running process too: a host that lives
-      // for days keeps serving the catalogue it discovered on the first second of the
-      // first one otherwise, and a model the runtime added meanwhile stays unreachable
-      // (§3.7). One discovery per CATALOG_TTL_MS, through the same flight, inside this
-      // scope: teardown interrupts the sleep, and a discovery it started is closed by the
-      // abort above. Without a runtime there is nothing to discover, and the placeholder
-      // stays until a reload.
+      // A host that lives for days would otherwise keep serving the catalogue it discovered
+      // on the first second of the first one, and a model the runtime added meanwhile stays
+      // unreachable (§3.7). The sleep is a full CATALOG_TTL_MS from activation and again after
+      // each flight, so a row a fresh cache served at activation can be up to twice the TTL old
+      // before the tick replaces it, and every later one is refreshed about once per interval.
+      // One discovery per sleep, through the same flight, inside this scope: teardown
+      // interrupts the sleep, and a discovery it started is closed by the abort above. Without
+      // a runtime there is nothing to discover, and the placeholder stays until a reload.
       if (runtime !== undefined) {
         yield* Effect.forkScoped(
           Effect.forever(

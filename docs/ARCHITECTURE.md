@@ -643,10 +643,11 @@ round trip and one `discovery.restore` line, never the catalogue; when discovery
 sentence rides the `discovery.failed` line ahead of the reason, which is the discovery's failure or the tree not being
 proven gone. `CATALOG_VERSION` is bumped whenever the shape changes, so a cache written without limits is discarded
 instead of served. `CATALOG_TTL_MS` bounds the running process as much as
-activation: the activation's own scope re-discovers every six hours, through the same path, and every trigger reaches one
-flight at a time — activation, that tick, `/vibe-refresh-models`, and the session failure event
+activation: the activation's own scope re-discovers every six hours from activation, through the same path, and every
+trigger reaches one flight at a time — activation, that tick, `/vibe-refresh-models`, and the session failure event
 (`session.step.failed` or `session.execution.failed`) OpenCode reports with `Model unavailable: vibe-agent/<id>` when a
-request names a model this provider does not hold. The event's shape is verified on 2.4.2 and 2.6.0; whether a surface
+request names a model this provider does not hold. The tick's first sleep is a full interval from activation rather than
+from the row's `fetched`, so a row a fresh cache served can be up to twice the TTL old before the tick replaces it. The event's shape is verified on 2.4.2 and 2.6.0; whether a surface
 emits one is the client's own behaviour, and a client that refuses the model before sending produces none — the 2.6.0 TUI
 shows its own `Model unavailable` toast, sends no request and raises no session error, so there the refresh is
 `/vibe-refresh-models` or the background tick. A trigger that arrives while a discovery runs joins it, so two never boot
