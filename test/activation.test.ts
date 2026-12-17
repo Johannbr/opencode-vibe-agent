@@ -72,8 +72,8 @@ function host<T>(fake: PluginOptions): T {
 
 /**
  * What a case makes the host fail at, once, and where the commands activation registers land
- * (ARCHITECTURE §3.7). One seam for both steps the publish takes, because what a case decides is
- * the step that failed, not how each rig is wired.
+ * (ARCHITECTURE §3.7). One seam for both steps the publish takes: what a case decides is the step
+ * that failed, not how each rig is wired.
  */
 interface HostSeams {
   /** The catalogue row's write is refused the first time a flight attempts it. */
@@ -86,8 +86,8 @@ interface HostSeams {
 
 /**
  * The host's provider domain, as far as a publish is concerned: `transform` keeps the callback and
- * `reload()` re-runs every kept callback, which is where the catalogue a provider serves comes
- * from (`@opencode/plugin` `ProviderDomain.reload`, ARCHITECTURE §3.7).
+ * `reload()` re-runs every kept callback, which is where a served catalogue comes from
+ * (`@opencode/plugin` `ProviderDomain.reload`, ARCHITECTURE §3.7).
  */
 interface ProviderRig {
   /** One entry per transform run: the model ids that run handed the editor. */
@@ -104,8 +104,7 @@ function providerRig(seams: HostSeams = {}): ProviderRig {
   let reloads = 0
   const run = () => {
     const added: string[] = []
-    // The members `publishProvider` does not read stay empty: this rig stands for one publish,
-    // never for a provider table the host keeps.
+    // The members `publishProvider` does not read stay empty: this rig stands for one publish.
     const editor: ProviderEditor = {
       list: () => [],
       get: () => undefined,
@@ -373,9 +372,8 @@ describe("what activation publishes", () => {
 describe("the catalogue a cold activation discovers", () => {
   test("the reload republishes the discovered models, never the empty list the activation started on", async () => {
     // With no cache, activation serves nothing and forks the discovery. The provider it serves
-    // afterwards is whatever a reload of this transform publishes, so the catalogue has to be
-    // this activation's before `reload()`, not after it: a publish that lands after the reload
-    // leaves every cold start with a provider that names no model and says nothing (§3.7).
+    // afterwards is whatever a reload of this transform publishes, so the catalogue has to be this
+    // activation's before `reload()`, not after it (§3.7).
     rmSync(settingsFile, { force: true })
     const fixture = discoveryFixture()
     const rig = providerRig()
@@ -402,13 +400,11 @@ describe("the catalogue a cold activation discovers", () => {
 
 describe("a publish that fails part way", () => {
   test("only the step that failed decides what the next refresh does", async () => {
-    // Two steps can fail after a discovery: the row's write, and the reload that publishes the
-    // list the row now names (ARCHITECTURE §3.7). A write that failed leaves a list this
-    // activation cannot serve, so the next refresh measures the same change and writes and
-    // reloads again; a reload that failed after the write keeps the discovered list, so the next
-    // discovery measures no change at all and the reload it still owes is the only thing left to
-    // do. Without that, the provider serves the old list until the next process and every later
-    // trigger answers "no change" while the model stays missing.
+    // Two steps can fail after a discovery (ARCHITECTURE §3.7): a write that failed leaves a list
+    // this activation cannot serve, so the next refresh measures the same change again; a reload
+    // that failed after the write keeps the discovered list, so the reload it owes is all that is
+    // left to do. Without that, every later trigger answers "no change" while the model stays
+    // missing.
     for (const [description, seam, expected] of [
       ["the row's write was refused", { failWriteOnce: true }, { reloads: 1 }],
       ["the reload was refused after the write", { failReloadOnce: true }, { reloads: 2 }],
