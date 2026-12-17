@@ -458,10 +458,22 @@ exception is optional, and it only sets an approval policy (see [Approval modes]
 
 Discovery runs one throwaway `vibe-acp` child in an empty directory, sends no prompt, caches the result in plugin storage
 and refreshes it in the background after six hours. Each thinking level Vibe reports for a model becomes an OpenCode
-**variant** of that model, carrying `thinking`. On one pinned runtime the ids were `deepseek-v4-1-flash-1017` (`off`,
-`low`, `high`, `max`) and `zai-glm-5-3-flash` (`low`, `high`, `max`). **Take the exact ids and levels from discovery** —
-those are what one Vibe build advertised, not a contract. OpenCode rejects a variant a model does not have, so never
-invent a level.
+**variant** of that model, carrying `thinking`. The levels come from the model's own catalogue entry, so discovery does
+not switch Vibe to every model; a runtime that names no levels for one still switches to it, 2–4 s for that model.
+Models the account's plan does not include never appear, because Vibe's own model option already leaves them out
+(`vibe-acp` 3.2.3 and 3.2.4). On one pinned runtime the ids were `deepseek-v4-1-flash-1017` (`off`, `low`, `high`,
+`max`) and `zai-glm-5-3-flash` (`low`, `high`, `max`). **Take the exact ids and levels from discovery** — those are
+what one Vibe build advertised, not a contract. OpenCode rejects a variant a model does not have, so never invent a
+level.
+
+Four things start a refresh. Activation does, and the background tick does every six hours from activation, so a list a
+fresh cache served can be up to about twelve hours old before the tick replaces it. A request for a model this provider
+does not hold does too, when the client submits over the server API — the desktop app, the web UI, the SDK,
+`opencode serve` — because OpenCode reports that refusal as a session failure event; the refresh that follows publishes
+the model, and the resend works. `/vibe-refresh-models` does it on demand ([Vibe commands](#vibe-commands)). The TUI and
+`opencode run` raise no such event: the TUI refuses an unlisted model itself, before sending, and
+`opencode run -m vibe-agent/<id>` fails with nothing raised, so after adding a model on either, run the command rather
+than waiting for the tick.
 
 Choosing `Default` in the variant menu means **no variant**, so the model runs with Vibe's own `thinking` setting. Every
 other menu entry is an explicit level. Discovery publishes the strongest level a model advertises as its settings, which
@@ -472,6 +484,13 @@ Each model's **context window** comes from Vibe's own catalogue, because ACP pub
 `max_context_length` onto OpenCode's `limit.context`. An exact id wins; a unique alias is accepted; an id claimed by
 several entries with different windows is treated as unknown. Nothing is inferred: a missing, unreadable or malformed
 catalogue, or a model it does not list, leaves OpenCode's own default (200 000) in place.
+
+A `limit.context` of your own overrides the window this provider publishes, which is how a model the catalogue does not
+list gets its real window. Verified live on 2.4.2 and 2.6.0; the output limit is kept:
+
+```json
+{ "provider": { "vibe-agent": { "models": { "<model id>": { "limit": { "context": 123456 } } } } } }
+```
 
 ### Choosing a model and an effort
 
@@ -733,8 +752,15 @@ Vibe's other commands are not registered. `/proxy-setup`, `/leanstall`, `/unlean
 unwrapped. A name OpenCode claims itself runs OpenCode's command instead: `/compact` is OpenCode's own compaction,
 which this plugin answers and mirrors into Vibe ([Compaction](#compaction)).
 
-The list is offered for every model in the location; with a non-Vibe model selected the text goes to that model
-unchanged. Whether a command steers or queues is OpenCode's own delivery setting for the message: a steered command
+One command is the plugin's own: `/vibe-refresh-models` discovers the installed runtime's models again and says what
+changed. Nothing is submitted to Vibe, so it works whichever model is selected — the one a request has just failed for
+included — and it answers in one line: the model ids that were added or removed, `no change`, or the line a failed
+discovery wrote. The answer is published as a notice, so a running TUI or desktop window shows it, and it never becomes
+a line of the plugin's own log ([Diagnostics](#diagnostics)). It joins a discovery already in flight rather than
+starting a second runtime.
+
+The four are offered for every model in the location; with a non-Vibe model selected the text goes to that model
+unchanged. Whether one steers or queues is OpenCode's own delivery setting for the message: a steered command
 cancels the running turn, a queued one waits its turn.
 
 Typing a name from the table as the whole of a message has the same effect as its `vibe-` command: `/usage` sends the
@@ -1041,8 +1067,9 @@ session the host's history stands for.
 - **A runtime that sends no compaction checkpoint gives no notice of Vibe's own compaction.** The `<opencode-system>`
   block is not re-sent after one, so the session keeps instructions the compaction may have dropped
   ([docs/upstream/compaction-event.md](docs/upstream/compaction-event.md)).
-- **The context window is read from Vibe's catalogue, not from ACP.** A model missing from that file keeps OpenCode's
-  200 000 default.
+- **ACP publishes no context window.** It is read from Vibe's catalogue file instead, so a model missing from that file
+  keeps OpenCode's 200 000 default. A `limit.context` of your own overrides both
+  ([Models and reasoning effort](#models-and-reasoning-effort)).
 
 #### Waiting on OpenCode
 
@@ -1055,10 +1082,14 @@ session the host's history stands for.
 - **`opencode run` can stall after an interrupted turn** (OpenCode 2.4.2 CLI, observed live): the client posts nothing
   and waits. The same follow-up through the TUI or the server API proceeds and `session/load`s the session normally.
   <!-- T8: pending live re-check on 2.6.0 -->
-- **The first start with an empty cache runs one discovery pass before Vibe's models appear.** Each model's reasoning
-  levels come from its own catalogue entry, so discovery does not switch Vibe to every model; a runtime that names no
-  levels for a model still does, 2–4 s for that model. A message sent before the models are listed fails with "Model
-  unavailable"; send it again once they are. Later starts use the cached list
+- **A model added to Vibe after the last refresh is refused by OpenCode, before a request reaches this plugin.** A
+  client that submits over OpenCode's server API — the desktop app, the web UI, the SDK, `opencode serve` — reports that
+  refusal as a session failure event, and the plugin's refresh runs from it, so the resend after the refresh works. The
+  TUI refuses an unlisted model itself, before sending, and `opencode run -m` fails with no event at all: there the
+  refresh is `/vibe-refresh-models`, or the background tick, which runs every six hours from activation, so a
+  long-running OpenCode can hold a list up to about twelve hours old. Activation is not held on an empty cache either:
+  the first start registers the provider and begins its discovery pass, so a message sent while that pass runs can fail
+  once with "Model unavailable", and a resend after it finishes works
   ([Models and reasoning effort](#models-and-reasoning-effort)).
 - **In `"opencode"` mode, the `<available_skills>` rewrite matches OpenCode 2.5.1's wording.** If OpenCode rewords
   "skill tool", the catalogue keeps naming a tool the session does not have, and a model that calls Vibe's own skill
@@ -1087,7 +1118,6 @@ session the host's history stands for.
   write under `C:\c\...`.
 - **Local, non-managed deployments only.** The organisation-managed Team plan is refused.
 
-
 ### Planned
 
 - `subagent_wait`: waiting for a child inside one tool call.
@@ -1105,14 +1135,16 @@ line is `[vibe-agent] <message>`, and it is in `opencode-vibe-agent.log` inside 
 files OpenCode rotates itself ([Troubleshooting: where the logs are](#troubleshooting-where-the-logs-are)) — OpenCode
 does not keep a plugin's stderr, so the file is the copy a report is read from. A repeat of the same line at the same
 level is dropped, so a discovery that fails on every refresh leaves one line per reason rather than one per attempt.
-`info` notices (`runtime.resolved`, `skill.registered`, `tools.bridged`) are log lines only.
+`info` notices (`runtime.resolved`, `skill.registered`, `tools.bridged`) are log lines only. The one notice shown
+without a line of its own is `/vibe-refresh-models`'s answer: it reports the run that just happened, and the failure it
+can carry is the line the refresh already wrote ([Vibe commands](#vibe-commands)).
 
-Every one of those lines is also a toast on the surface that is running ([The startup notice](#the-startup-notice)): the
-TUI shows what the server replayed or published — the settings file's ignored entries, an option it cannot honour, a
-runtime that is missing or too old, a discovery or catalogue failure, the containment opt-in, a bridge or skill that
-could not be registered, a credential refusal — plus what it reads itself at startup. An `error` stays up 20 s and a
-`warning` 8 s. In the desktop app a focused window shows a toast and an unfocused one a system notification. An `info`
-notice is never a toast.
+Every one of those lines is also a toast on the surface that is running, and so is the catalogue command's answer
+([The startup notice](#the-startup-notice)): the TUI shows what the server replayed or published — the settings file's
+ignored entries, an option it cannot honour, a runtime that is missing or too old, a discovery or catalogue failure, the
+containment opt-in, a bridge or skill that could not be registered, a credential refusal — plus what it reads itself at
+startup. An `error` stays up 20 s and a `warning` 8 s. In the desktop app a focused window shows a toast and an
+unfocused one a system notification. An `info` notice is never a toast.
 
 One line is printed at every activation whatever `VIBE_AGENT_DEBUG` says: `runtime.resolved <binary> v<version>`, or
 `runtime.placeholder` with the failure. The catalogue reports itself as well, because an activation that offers no model
