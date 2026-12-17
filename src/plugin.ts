@@ -784,6 +784,11 @@ export default Plugin.define({
         const published = yield* Effect.exit(
           Effect.gen(function* () {
             yield* ctx.storage.set(STORAGE_CATALOG, next.row as never)
+            // The check above and this write are not synchronous either, so the abort is read
+            // again before the reload: a provider republished after `retire` is what the abort
+            // exists to prevent, while a row written after it is read by the next process and
+            // never by a generation that is being disposed (§3.7).
+            if (discovery.signal.aborted) return
             if (next.changed) yield* ctx.provider.reload()
           }),
         )
