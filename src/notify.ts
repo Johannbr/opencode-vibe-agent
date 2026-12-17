@@ -23,7 +23,6 @@ import {
   NOTICE_TITLE,
   SURFACED,
   notice,
-  noticeId,
   remember,
   type Notice,
   type NoticeLevel,
@@ -71,7 +70,7 @@ export class Notifier {
   readonly #write: (line: string) => void
   readonly #sink: ((notice: Notice) => void) | undefined
   readonly #seen = new Set<string>()
-  /** How many answers this process has raised: what tells two of them apart (§3.7). */
+  /** How many answers this activation has raised: what tells two of the same instant apart (§3.7). */
   #answers = 0
 
   constructor(options: NotifierOptions = {}) {
@@ -117,13 +116,15 @@ export class Notifier {
   }
 
   /**
-   * A notice that is news every time it is raised. Its id counts the call, so the log keeps it
-   * and every surface shows it: the id a repeat is recognised by would otherwise drop it here,
-   * in the log and in the TUI alike.
+   * A notice that is news every time it is raised. Its id carries the instant it was raised
+   * and a count, so the log keeps it and every surface shows it: the id a repeat is
+   * recognised by would otherwise drop it here, in the log and in the TUI alike. The count
+   * alone is not enough, because a surface's shown-set outlives this activation (§3.7).
    */
   #answer(level: NoticeLevel, message: string): Notice {
     this.#answers += 1
-    return { ...notice(level, message), id: `${noticeId(level, message)}.${this.#answers}` }
+    const entry = notice(level, message)
+    return { ...entry, id: `${entry.id}.${entry.at}.${this.#answers}` }
   }
 
   #emit(entry: Notice): void {

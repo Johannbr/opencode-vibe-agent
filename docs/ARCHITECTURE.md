@@ -835,7 +835,8 @@ an error is a new notice. What answers "already seen" is one key set of notice i
 (`src/notices.ts`), because an activation lives as long as OpenCode's process does and a turn that re-renders would
 otherwise grow it for days; a key is only forgotten once the plugin has said more than a session could be told. A
 command's answer is not a repeat of anything: it belongs to the run that asked for it, so it is raised with an id of its
-own and reports every time (§3.7). The notifier never throws: a surface that went away mid-notice, or an emit whose
+own — its digest, the instant it was raised and a count — and reports every time (§3.7). The instant is what keeps it
+news after a reload: the count belongs to the activation, while the TUI's and the desktop app's shown-set does not. The notifier never throws: a surface that went away mid-notice, or an emit whose
 registration was torn down, costs the line nothing (§2.4).
 
 The surfaced set is the two levels, at the durations OpenCode's own toasts use: an `error` for 20 s, a `warning` for 8 s.
