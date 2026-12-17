@@ -1105,9 +1105,6 @@ session the host's history stands for.
 - **In `"vibe"` mode, approval feedback is grouped by session.** No OpenCode tool-call id reaches a provider, so
   OpenCode's UI attributes
   a relayed approval to the session, not to a specific message.
-- **`opencode run` can stall after an interrupted turn** (OpenCode 2.4.2 CLI, observed live): the client posts nothing
-  and waits. The same follow-up through the TUI or the server API proceeds and `session/load`s the session normally.
-  <!-- T8: pending live re-check on 2.6.0 -->
 - **A model added to Vibe after the last refresh is refused by OpenCode, before a request reaches this plugin.** A
   client that submits over OpenCode's server API — the desktop app, the web UI, the SDK, `opencode serve` — reports that
   refusal as a session failure event, and the plugin's refresh runs from it, so the resend after the refresh works. The
