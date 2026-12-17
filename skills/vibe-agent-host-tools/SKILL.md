@@ -32,7 +32,7 @@ Which tools are bridged follows the request. The plugin passes through what Open
 | --- | --- | --- |
 | Track the plan | `tools.mcp_opencode_host.todowrite`, if present | Vibe's `todo`, which the user never sees |
 | Ask the user a question | `tools.mcp_opencode_host.question`, if present | Vibe's `ask_user_question` |
-| Load a skill | `tools.mcp_opencode_host.skill`, if present | Vibe's `skill`, which reads Vibe's folders rather than the user's OpenCode skills |
+| Load a skill | `tools.mcp_opencode_host.skill({ id })`, if present | Vibe's `skill`, which reads Vibe's folders rather than the user's OpenCode skills |
 | Delegate work | `tools.mcp_opencode_host.subagent` | Vibe's `agents.spawn`, which the user never sees |
 | Run JavaScript over the tool catalog | `tools.mcp_opencode_host.execute`, if present | — |
 | Collect a delegated child's result | nothing: end your turn | Vibe's `wait`, `task`, or polling |
