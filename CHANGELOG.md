@@ -22,7 +22,7 @@ All notable changes to this project are documented here. The format follows
   with over ACP before teardown, armed before the switch so a step that throws restores it too. A restore the runtime
   refuses is one `discovery.restore` warning beside a catalogue that is served anyway, or a sentence riding the
   `discovery.failed` line when discovery itself failed.
-- **A session continued in vibe-agent no longer re-sends or loses the turns another provider answered.** A seed renders
+- **A session continued in vibe-agent no longer re-sends the turns another provider answered.** A seed renders
   the whole prompt, but the ids it recorded were cut at the stored history's last user message, so a prompt whose own
   message the host had not stored yet recorded none of the foreign answers it had just rendered, and the next request
   read them as new history: a catch-up when the last delivered user message was still there, the whole transcript again
