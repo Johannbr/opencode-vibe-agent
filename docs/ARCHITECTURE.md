@@ -659,7 +659,12 @@ that arrived or left, or `no change`, through §3.11's sender, on the surfaces t
 surface replays — never as a line of this plugin's own log: a run that failed reports the line the refresh already
 wrote, and one that moved nothing writes nothing at all, so one failure stays one line however many runs report it.
 Every run still answers, because the answer belongs to the run and not to the sentence. The failing request itself is
-never retried — the refresh is what makes the resend work. The refresh publishes no provider when it fails, and nothing
+never retried — the refresh is what makes the resend work. A reload is the transform run again, and the transform
+publishes the catalogue this activation holds when it runs, so the flight hands it the discovered list *before* the
+reload that publishes it: assigned afterwards, a cold start serves the empty list it started on and a refresh serves
+the one it replaced, both with no line saying so. A publish that fails puts the list that was actually there back, so
+the next flight measures the same change rather than finding nothing to do. The refresh publishes no provider when it
+fails, and nothing
 above it looks at the cause, so each way it can end without a published catalogue reports itself in exactly one line —
 the flight's own; a command reporting that failure answers on the surfaces and writes none (§3.11). A failure reports
 `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot
