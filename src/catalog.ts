@@ -59,10 +59,10 @@ export interface Discovery {
   /** A teardown failure that cost no catalogue; the caller logs it as `discovery.cleanup`. */
   readonly warning?: string
   /**
-   * A model the session could not be returned to, so the user's own configuration may be
-   * left on a model discovery named; the caller logs it as `discovery.restore`. A
-   * catalogue is served all the same, because the failure is Vibe's durable state and
-   * withholding the list would cost the provider as well.
+   * A model the session could not be returned to, so the user's own configuration may be left on a
+   * model discovery named; the caller logs it as `discovery.restore`. The catalogue is served all
+   * the same, because the failure is Vibe's durable state and withholding it would cost the
+   * provider as well.
    */
   readonly restore?: string
 }
@@ -173,12 +173,11 @@ function withCleanup(failure: unknown, cleanup: Error): unknown {
 }
 
 /**
- * Two facts, one message: a restore refusal in front of the failure it would be lost behind.
- * The `finally` that throws here never reaches the catalogue's own note, and a discovery that
- * failed has no note of its own either, so a model left changed travels in this message or not
- * at all. The failure keeps its own type, because that is what the host reads to decide what
- * to do: the sentence goes in front of the message it already carries, and an error that
- * cannot take it is replaced by this module's refusal, which names both facts anyway.
+ * Two facts, one message: a restore refusal in front of the failure it would be lost behind. The
+ * `finally` that throws here never reaches the catalogue's own note, so a model left changed
+ * travels in this message or not at all. The failure keeps its own type, because that is what the
+ * host reads to decide what to do; an error that cannot take the sentence is replaced by this
+ * module's refusal, which names both facts anyway.
  */
 function withRestore<Failure>(failure: Failure, restore: string | undefined): Failure | DiscoveryRefused {
   if (restore === undefined) return failure
@@ -222,13 +221,10 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
   let found: Discovery | undefined
   let restore: string | undefined
   // Vibe persists every model a config write names into the user's own configuration
-  // (`vibe/acp/agent.py:1594-1602`, upstream mistral-vibe#1704), so a model made current
-  // to read its levels is the user's setting changed, not this plugin's. This is what the
-  // session must be put back on before the child goes, armed before the switch is sent
-  // because the runtime writes before it answers: a reply that never arrives must not
-  // leave the session on a model the user did not choose. A host that stops discovery first
-  // is the one exit that cannot hold — `onAbort` closes this connection, so the restore is
-  // rejected at once, and a teardown must not wait for it.
+  // (`vibe/acp/agent.py:1594-1602`, upstream mistral-vibe#1704), so a model made current to read
+  // its levels is the user's setting changed. The restore is armed before the switch is sent
+  // because the runtime writes before it answers. A host that stops discovery first is the one
+  // exit that cannot hold: `onAbort` closes this connection, and a teardown must not wait.
   let restoreTo: { readonly sessionId: string; readonly model: string } | undefined
   try {
     if (input.signal?.aborted) throw new DiscoveryRefused("vibe-agent: discovery was stopped")
@@ -237,12 +233,10 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
     let options = opened.configOptions ?? []
     let models = selectValues(options, "model")
     const original = currentModel(options)
-    // The first advertisement can predate the remote catalog; one write loads it. Because
-    // that write is durable, it repeats the model the session is already on: the remote
-    // catalogue is fetched all the same, and the user's pick is not discovery's to change.
-    // A runtime that advertises no current value leaves nothing to repeat, and the first
-    // advertised value loads the catalogue then: no catalogue at all costs the provider,
-    // so that is the one write discovery cannot make a no-op.
+    // The first advertisement can predate the remote catalog; one write loads it. Because that
+    // write is durable it repeats the model the session is already on, so the user's pick is not
+    // discovery's to change. A runtime that advertises no current value leaves nothing to repeat,
+    // and the first advertised value loads the catalogue then: no catalogue costs the provider.
     const load = original ?? models[0]
     const loaded = load === undefined ? undefined : await client.setConfigOption(opened.sessionId, "model", load)
     if (loaded) {
@@ -286,23 +280,21 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
       try {
         await client.setConfigOption(restoreTo.sessionId, "model", restoreTo.model)
       } catch (error) {
-        // The catalogue, when there is one, was established before this: a runtime that
-        // refuses to be put back costs one line for the caller, never the catalogue (§2.4).
-        // A discovery that already failed carries the sentence on that failure instead.
+        // The catalogue, when there is one, was established before this: a refused restore costs
+        // one line for the caller, never the catalogue (§2.4). A failed discovery carries the
+        // sentence on that failure instead.
         restore = `vibe-agent: the discovery session could not be returned to ${restoreTo.model} (${message(error)}).`
       }
     }
-    // The listener outlives the restore, which has no deadline of its own: it is what lets
-    // a host teardown unblock a child that stopped answering.
+    // The listener outlives the restore, which has no deadline of its own.
     input.signal?.removeEventListener("abort", onAbort)
     const cleanup = await closed(client, input.containment ?? "job")
-    // Two facts, one line: a throw here is the only path the catalogue's own note cannot
-    // take, so a restore the runtime refused rides in the refusal it would be lost behind.
+    // A throw here is the only path the catalogue's own note cannot take, so a restore the runtime
+    // refused rides in the refusal it would be lost behind.
     if (cleanup !== undefined) throw withCleanup(failure, withRestore(cleanup, restore))
   }
-  // `found` is set only where the try reached its end; every other exit left its own error
-  // in `failure`, and that is what the caller gets — with a restore the runtime refused in
-  // front of its reason, so the one line the caller logs names the model left changed too.
+  // `found` is set only where the try reached its end; every other exit left its own error in
+  // `failure`, with a restore the runtime refused in front of its reason.
   if (found === undefined) throw withRestore(failure, restore)
   return restore === undefined ? found : { ...found, restore }
 }
