@@ -122,13 +122,10 @@ interface CatalogCache {
 /**
  * How long a cached catalogue is trusted before discovery runs again (ARCHITECTURE §3.7).
  *
- * It bounds activation and the running process, in that order: a cache younger than this is
- * served at activation, and the background tick sleeps this long from activation and again
- * after each flight. The tick's first sleep is a full interval from activation rather than
- * from the row's own `fetched`, so a process that served a nearly-expired row can hold one
- * that is up to twice this old before the tick replaces it. Nothing here reads the row's
- * timestamp to shorten that sleep: a tick that woke early would discover a runtime the host
- * has just discovered.
+ * It bounds activation and the background tick, in that order: a cache younger than this is
+ * served at activation, and the tick sleeps a full interval from activation and again after
+ * each flight, never from the row's own `fetched`. A process that served a nearly-expired row
+ * can therefore hold one up to twice this old before the tick replaces it.
  */
 const CATALOG_TTL_MS = 6 * 60 * 60 * 1000
 
@@ -472,14 +469,11 @@ export default Plugin.define({
       const cached = runtime === undefined ? undefined : yield* Effect.promise(() => readCache(ctx, runtime))
       let catalog: CatalogModel[] = resolved.runtime === undefined ? placeholders(resolved) : [...(cached?.models ?? [])]
       // What the provider is known to serve: the last list a reload applied, or the one this
-      // activation publishes before any flight runs. Kept apart from `catalog`, which a flight
-      // fills with the list it is publishing, so an answer is measured against a list a user could
-      // actually select rather than one that is only in the row (§3.7).
+      // activation publishes. Kept apart from `catalog`, which a flight fills with the list it is
+      // publishing, so an answer is measured against a list a user could select (§3.7).
       let serving: CatalogModel[] = [...catalog]
-      // A reload the publish step still owes. A reload that failed after the write keeps the
-      // discovered list in the closure, so the next discovery measures no change; without this
-      // flag nothing would ever publish that list and the host would serve the old one until the
-      // next process (§3.7).
+      // A reload the publish step still owes: a reload that failed after the write keeps the
+      // discovered list in the closure, so the next discovery measures no change (§3.7).
       let reloadOwed = false
       // What this runtime accepts, as its own `initialize` reported it. A cache
       // written before the flag existed is text-only until discovery runs again.
@@ -515,8 +509,7 @@ export default Plugin.define({
           prompt: (input) =>
             ctx.session.prompt(input as unknown as Parameters<typeof ctx.session.prompt>[0]).pipe(Effect.asVoid),
         },
-        // Both members reach the refresh declared below: the command runs long after this
-        // activation body has finished, and a user who runs it before then has no command.
+        // Both members reach the refresh declared below, long after this body has finished.
         {
           run: () => refreshCatalogue(),
           raise: commandRaise(notifier),
@@ -736,12 +729,12 @@ export default Plugin.define({
       // A refresh that starts after teardown must not spawn a child, so the
       // controller is aborted by the finalizer above (which also joins it).
       const refresh = Effect.gen(function* () {
-        // No runtime: the placeholder catalogue is not a discovery's business, and the
-        // sentence activation raised is the whole answer a trigger gets (§3.10).
+        // No runtime: the placeholder is not a discovery's business, and activation already
+        // raised the sentence a trigger gets (§3.10).
         if (runtime === undefined) return { added: [], removed: [], failure: runtimePlaceholder(resolved.error) }
-        // A failure publishes no provider and therefore no route, and nothing else here
-        // reports it, so this line is the only trace such a failure leaves (§3.7). It is
-        // produced for every error, never only for the shapes `discoveryFailureLine` names.
+        // A failure publishes no provider and therefore no route, and nothing else reports it,
+        // so this line is the only trace it leaves (§3.7). It is produced for every error, never
+        // only for the shapes `discoveryFailureLine` names.
         const attempt = yield* Effect.promise(async () => {
           try {
             const found = await discover(
@@ -758,15 +751,14 @@ export default Plugin.define({
         })
         if (attempt.found === undefined) {
           // A refresh cut short by teardown reports nothing, so there is nothing to answer
-          // with either: the trigger was a shutdown's casualty, not a failure.
+          // with either.
           return attempt.failure === undefined
             ? { added: [], removed: [] }
             : { added: [], removed: [], failure: attempt.failure }
         }
         const discovered = attempt.found
-        // Discovery can win its race with the abort. What follows would publish a
-        // catalogue after the runtime was disposed, which is the one thing the abort
-        // exists to prevent (§3.7), so the flight that lost ends here instead.
+        // Discovery can win its race with the abort. What follows would publish a catalogue
+        // after the runtime was disposed, which is what the abort exists to prevent (§3.7).
         if (discovery.signal.aborted) return { added: [], removed: [] }
         const next = catalogueRefresh({ discovered, catalog, image, now: Date.now(), runtime })
         // The case that registers a provider with no model and, until now, said nothing:
@@ -779,33 +771,25 @@ export default Plugin.define({
         }
         const moved = catalogueDiff(serving, next.row.models)
         // The transform publishes whatever these hold when `reload()` runs it, and the reload
-        // below is that moment: the row this flight is publishing has to be the activation's
-        // before the reload, not after it. Assigned afterwards, a cold start publishes the empty
-        // list it started on and a refresh publishes the one it replaced, so a provider that
-        // holds no model says nothing and a model the runtime added stays unreachable until the
-        // next process (§3.7). `served` is what a row that never reached storage is rolled back
-        // to, because the list this activation serves must stay the list that was actually there.
+        // below is that moment: the row has to be the activation's before the reload, not after
+        // it, or a cold start publishes the empty list it started on (§3.7). `served` is what a
+        // row that never reached storage is rolled back to.
         const served = { catalog, image, limits }
         catalog = [...next.row.models]
         image = next.row.image === true
-        // The discovery has just written Vibe's own catalogue, so this is the read that sees
-        // what it established: the aliases and windows a model is published with. It is read
-        // before the reload, because the transform publishes from it.
+        // The discovery has just written Vibe's own catalogue, so this read sees the aliases and
+        // windows a model is published with. Before the reload, because the transform reads it.
         limits = readLimits({ env })
-        // The row is written whether or not the catalogue moved: it is the cache's own
-        // lifetime being renewed, and a discovery that found no change is still the
-        // evidence that the next six hours need no Python cold start (§3.7).
+        // The row is written whether or not the catalogue moved: it is the cache's own lifetime
+        // being renewed, and a discovery that found no change is still the evidence that the next
+        // six hours need no Python cold start (§3.7).
         //
-        // Persisting and reloading are what a successful discovery can still fail at, and
-        // an exit keeps the reason, so a failure reads as one line instead of
-        // disappearing (§3.7).
-        //
-        // The race the check above closed is open again by now: the read and the catalogue
-        // build in between are not synchronous with this write, and a row written or a provider
-        // reloaded after `retire` is exactly what the abort exists to prevent (§3.7).
+        // Persisting and reloading are what a successful discovery can still fail at, and an exit
+        // keeps the reason (§3.7). The race the check above closed is open again by now: the read
+        // and the build in between are not synchronous with this write.
         if (discovery.signal.aborted) return { added: [], removed: [] }
-        // Which step of the publish a failure came from decides what the closure holds
-        // afterwards, and the cause alone cannot say: the row's write is recorded here instead.
+        // Which step of the publish a failure came from decides what the closure holds afterwards,
+        // and the cause alone cannot say: the row's write is recorded here instead.
         let stored = false
         const published = yield* Effect.exit(
           Effect.gen(function* () {
@@ -814,12 +798,11 @@ export default Plugin.define({
             // The check above and this write are not synchronous either, so the abort is read
             // again before the reload: a provider republished after `retire` is what the abort
             // exists to prevent, while a row written after it is read by the next process and
-            // never by a generation that is being disposed (§3.7).
+            // never by a generation being disposed (§3.7).
             if (discovery.signal.aborted) return
             if (next.changed || reloadOwed) {
               // A reload the last flight owed happens here even though this discovery measured no
-              // change: the list is in the row and in the closure, and this is the one step that
-              // publishes it (§3.7).
+              // change: this is the one step that publishes that list (§3.7).
               yield* ctx.provider.reload()
               // The reload ran, so this activation serves the list the row names and owes nothing.
               serving = [...next.row.models]
@@ -831,15 +814,11 @@ export default Plugin.define({
           const line = catalogPublishLine(Cause.squash(published.cause))
           notifier.notify("error", line)
           // A row that never reached storage leaves a list this activation cannot serve, so the
-          // list it served before goes back and the next flight measures the same change instead of
-          // finding nothing to do and never republishing (§3.7). A reload that failed after the
-          // write keeps the discovered list: that is the list the stored row names and the one the
-          // next activation reads, and a host that threw before applying the transform still serves
-          // the list this flight replaced, so the reload is owed rather than lost. A host that
-          // threw after applying the transform already serves that list, so the retry is one
-          // redundant reload whose answer names ids already selectable — redundant, not wrong.
-          // Rolled back instead, a later discovery of exactly the old list would find nothing
-          // changed and publish neither list.
+          // list it served before goes back and the next flight measures the same change again
+          // (§3.7). A reload that failed after the write keeps the discovered list: that is the
+          // list the stored row names, so the reload is owed rather than lost — a host that threw
+          // before applying the transform still serves the old list, and one that threw after it
+          // gets one redundant reload whose answer names ids already selectable.
           if (!stored) {
             catalog = served.catalog
             image = served.image
@@ -851,16 +830,13 @@ export default Plugin.define({
         }
         return moved
       })
-      // One discovery at a time, whichever of the four triggers asked (§3.7): a flight
-      // starts no child for itself, and the wait is discovery's own. Activation, the
-      // background tick, the command and a missing-model error all reach it through here.
+      // One discovery at a time, whichever trigger asked (§3.7): activation, the background
+      // tick, the command, and a missing-model error all reach it through here.
       const refreshCatalogue = singleFlight(() =>
         // A defect in the refresh is not a failed activation and not a subscription that stops
-        // listening (§2.4), but it is still a failure, and the flight is the only place that
-        // can report it: nothing above it saw the cause. It reports itself as every other
-        // failing path in the refresh does — one line, and the answer a command gives — and the
-        // next trigger tries again. Silence would let the command answer "no change" for a
-        // catalogue that was never examined.
+        // listening (§2.4), but it is still a failure and the flight is the only place that can
+        // report it: nothing above it saw the cause (§3.7). Silent, the command would answer "no
+        // change" for a catalogue that was never examined.
         Effect.runPromise(
           refresh.pipe(
             Effect.catchCause((cause) => {
@@ -880,14 +856,10 @@ export default Plugin.define({
       } else {
         warm()
       }
-      // A host that lives for days would otherwise keep serving the catalogue it discovered
-      // on the first second of the first one, and a model the runtime added meanwhile stays
-      // unreachable (§3.7). The sleep is a full CATALOG_TTL_MS from activation and again after
-      // each flight, so a row a fresh cache served at activation can be up to twice the TTL old
-      // before the tick replaces it, and every later one is refreshed about once per interval.
-      // One discovery per sleep, through the same flight, inside this scope: teardown
-      // interrupts the sleep, and a discovery it started is closed by the abort above. Without
-      // a runtime there is nothing to discover, and the placeholder stays until a reload.
+      // A host that lives for days would otherwise keep serving the catalogue it discovered on its
+      // first second, and a model the runtime added meanwhile stays unreachable (§3.7). One
+      // discovery per sleep, through the same flight, inside this scope: teardown interrupts the
+      // sleep, and a discovery it started is closed by the abort above.
       if (runtime !== undefined) {
         yield* Effect.forkScoped(
           Effect.forever(
@@ -898,16 +870,14 @@ export default Plugin.define({
           ),
         )
       }
-      // OpenCode refuses a request for a model its provider does not publish before this
-      // plugin runs at all (`SessionRunnerModel.select`), so the failing request cannot be
-      // saved in-flight — but the resend can be. A session error that names a `vibe-agent`
-      // model is the catalogue's one repair: refresh now, and the second send finds it.
+      // OpenCode refuses a request for a model its provider does not publish before this plugin
+      // runs at all (`SessionRunnerModel.select`), so the failing request cannot be saved in
+      // flight — but the resend can be. A session error naming a `vibe-agent` model is the
+      // catalogue's one repair: refresh now, and the second send finds it.
       //
-      // The handler starts or joins the flight and returns; it never waits for it (§3.7). A
-      // handler that waited would hold the subscription on the discovery it started, so an
-      // event arriving during that flight would queue behind it and discover again for
-      // nothing. What ends a flight after teardown is not this fiber but the abort the
-      // finalizer trips, which the refresh reads before it writes or reloads.
+      // The handler starts or joins the flight and returns; it never waits for it. A handler that
+      // waited would hold the subscription on the discovery it started (§3.7), and what ends a
+      // flight after teardown is the abort the finalizer trips, not this fiber.
       yield* Effect.forkScoped(
         ctx.event
           .subscribe({ types: MISSING_MODEL_EVENTS })
@@ -1046,15 +1016,12 @@ export function warmAfterRefresh(refresh: Effect.Effect<void>, warm: () => void)
 /**
  * At most one discovery at a time (ARCHITECTURE §3.7).
  *
- * Every trigger reaches the same refresh: activation, the background tick, the manual
- * command, and the error the host reports for a model it does not hold. Two that run at
- * once boot two runtimes — two Python cold starts that only make each other slower — and
- * write the cache row twice, so the second trigger joins the flight the first started. The
- * wait needs no bound of its own: discovery is what ends it, and a teardown closes the
- * child through the signal the discovery was started with.
+ * Every trigger reaches the same refresh, and two that run at once boot two runtimes — two Python
+ * cold starts that only make each other slower — and write the cache row twice. The second joins
+ * the flight the first started, and the wait needs no bound of its own: discovery is what ends it,
+ * and a teardown closes the child through the signal the discovery was started with.
  *
- * The flight is forgotten when it settles, so the trigger *after* one finished is a new
- * discovery: a refresh that already answered cannot be the cache's next renewal.
+ * The flight is forgotten when it settles, so the trigger after one finished is a new discovery.
  */
 export function singleFlight<T>(run: () => Promise<T>): () => Promise<T> {
   let flight: Promise<T> | undefined
@@ -1242,22 +1209,20 @@ export const BRANCH_EVENTS = [
 ] as const
 
 /**
- * The session errors that carry a request's own failure (ARCHITECTURE §3.7).
- *
- * Both name an `error.message` and carry it identically on OpenCode 2.4.2 and 2.6.0: a step
- * that failed, and an execution that failed before a step existed. A model the provider
- * does not publish is refused before this plugin is called, so one of these two is the only
- * place the plugin hears about it.
+ * The session errors that carry a request's own failure (ARCHITECTURE §3.7): a step that failed,
+ * and an execution that failed before a step existed. Both name an `error.message`, identically
+ * on OpenCode 2.4.2 and 2.6.0. A model the provider does not publish is refused before this
+ * plugin is called, so one of these two is the only place it hears about it.
  */
 export const MISSING_MODEL_EVENTS = ["session.step.failed", "session.execution.failed"] as const
 
 /**
  * Whether an OpenCode error says it does not have the `vibe-agent` model it names.
  *
- * `SessionRunnerModel.select` raises `Model unavailable: <provider>/<id>` for a model its
- * provider does not list; the deprecation variants append a sentence after the id and name
- * another provider, so the prefix alone decides. Any other failure — a provider the user
- * configured, a rate limit — is not this plugin's to repair.
+ * `SessionRunnerModel.select` raises `Model unavailable: <provider>/<id>`; the deprecation
+ * variants append a sentence after the id and name another provider, so the prefix alone decides.
+ * Any other failure — a provider the user configured, a rate limit — is not this plugin's to
+ * repair.
  */
 export function missingModel(message: string): boolean {
   const prefix = `Model unavailable: ${PROVIDER_ID}/`
@@ -1419,9 +1384,9 @@ export interface CatalogueDiff {
 /**
  * The ids one discovery moved, compared with what the provider was serving.
  *
- * Ids, not entries: a level set or a window that changed is published by the reload, but a
- * model a user can select only arrived or left with its id. Order is the catalogue's, so
- * the line a user reads lists the ids in the order the runtime advertised them.
+ * Ids, not entries: a level set or a window that changed is published by the reload, but a model
+ * a user can select only arrived or left with its id. Order is the catalogue's, so the line a
+ * user reads lists the ids in the order the runtime advertised them.
  */
 export function catalogueDiff(before: readonly CatalogModel[], after: readonly CatalogModel[]): CatalogueDiff {
   const served = new Set(before.map((model) => model.id))
@@ -1442,11 +1407,9 @@ export interface CommandNotice {
 /**
  * What a refresh reports, at the level it reports it (ARCHITECTURE §3.7, §3.11).
  *
- * A failure keeps the sentence the refresh already raised, unchanged: that is the line the
- * host's log holds, so the command's answer is the same notice rather than a second wording
- * of one problem (§3.11, which the answer is raised through rather than deduped by). It
- * carries no code of its own, because the answer writes no line: every outcome it reports is
- * either that failure or a fact about the catalogue.
+ * A failure keeps the sentence the refresh already raised, unchanged: that is the line the host's
+ * log holds, so the answer is the same notice rather than a second wording of one problem (§3.11).
+ * The answer writes no line, so it carries no code of its own.
  *
  * shortcut: the surfaced set is warnings and errors, so a successful refresh is raised as a
  * warning; the toast is what a user who just ran the command is waiting for. Upgrade when the
@@ -1464,23 +1427,17 @@ export function catalogueNotice(diff: CatalogueDiff): CommandNotice {
 export interface CommandRefresh {
   /** Runs a discovery now, joining the one already in flight (§3.7). */
   run(): Promise<CatalogueDiff>
-  /**
-   * Raises the command's one line through the sender every notice goes through (§3.11). One
-   * per run, whatever the run before it answered.
-   */
+  /** Raises the command's one line through the sender every notice goes through (§3.11), per run. */
   raise(notice: CommandNotice): void
 }
 
 /**
  * Raises one command answer through the sender every notice goes through (§3.11).
  *
- * A command answer is about the run that just happened, so it reports every time: running the
- * command twice with nothing changed reads two answers, and the failure a flight already
- * raised is still the command's own answer rather than the repeat §3.11 drops (§3.7).
- *
- * It is shown rather than written, because it repeats no fact of its own: the failure it
- * reports is the line the refresh wrote when it happened, and the answer is what a surface
- * tells the user who asked. One failure stays one log line however many runs report it.
+ * A command answer is about the run that just happened, so it reports every time, and a failure
+ * the flight already raised is still the command's own answer rather than the repeat §3.11 drops
+ * (§3.7). It is shown rather than written, because it repeats no fact of its own: one failure
+ * stays one log line however many runs report it.
  */
 export function commandRaise(notifier: Pick<Notifier, "notify">): (notice: CommandNotice) => void {
   return (notice) => {
