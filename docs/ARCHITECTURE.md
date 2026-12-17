@@ -1055,8 +1055,8 @@ cannot make. It writes the Vibe builtin beside the bridged tool that replaces it
 model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools was read as a description of a list the model did not have: the
 first call went to a Vibe builtin and came back `tool_denied`. A note that named them as top-level calls did worse: every
 call was refused by Vibe's own dispatcher with `unsupported top-level tool "mcp_opencode_host.<tool>"` (`error.code:
-"invalid_tool_call"`), in every fresh session on 3.2.3 and 3.2.4, and the calls that ran were `run_typescript` programs
-awaiting the tool on `tools`. `search_tool_functions` does list them — a query that names the server returns all twelve
+"invalid_tool_call"`), in every fresh session on 3.2.3 and 3.2.4 (the 0.5.1 live runs, 2026-12-17), and the calls that
+ran were `run_typescript` programs awaiting the tool on `tools`. `search_tool_functions` does list them — a query that names the server returns all twelve
 — while a query like `read file` ranks Vibe's own `file_system.*` above the bridged ones, which is why the note spends
 no step on a lookup: the names are already in it. The five builtins are what Vibe 3.2.x still lists to the model whatever
 the six `OPENCODE_TOOL_ENV` levers say (Q1, Q8,
@@ -1228,7 +1228,8 @@ error and a surface as a toast, and the turn is fenced. An ask that arrives befo
 rejected inside the plugin, without a
 `ctx.permission.assert` and without reaching the user, and the turn stops the same way with `strayAsked`. The runtime tools are exempt by name: `OPENCODE_META_TOOLS` holds `search_tool_functions` and
 `run_typescript`, because they have no OpenCode equivalent, so denying them would guard nothing; a bridged tool is
-reached from inside `run_typescript`, on `tools`, and not by a top-level call (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
+reached from inside `run_typescript`, on `tools`, and not by a top-level call, which 3.2.3 and 3.2.4 refused in every
+fresh session of the 0.5.1 live runs (2026-12-17); the 0.5.0 spike's own `q5-program` made that call and it ran (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
 Vibe never announces one as a call of its own. They render as Vibe's own calls, and a program's budget is Vibe's
 `max_elapsed_ms=60_000` ([mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)). Nothing detects a
 native name before the call: `session/new` reports no tool list (Q9), so §6 records what that costs.

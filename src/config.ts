@@ -183,10 +183,11 @@ export function isToolMode(value: unknown): value is ToolMode | undefined {
  * programmatic routes, which have no OpenCode equivalent, so denying them would guard nothing
  * (the spike in `docs/spikes/0.5.0-native-mode.md`, Q1). A bridged tool is reached from inside a
  * `run_typescript` program, by its `mcp_opencode_host.<tool>` name on `tools`, and never as a
- * top-level call, which Vibe refuses (Q3); the note writes that form out. The names are the
- * exact `_meta.tool_name` values of a `tool_call`, a denial or a success alike, so anything
- * else under that key is a tool this mode switched off. `self.sleep` and `self.wait` are
- * absent on purpose: they only exist inside a `run_typescript` program, and Vibe never
+ * top-level call, which the 0.5.1 live runs on 3.2.3 and 3.2.4 refused (2026-12-17); the 0.5.0
+ * spike's own `q5-program` made that call and it ran (Q3), so the note writes the program out.
+ * The names are the exact `_meta.tool_name` values of a `tool_call`, a denial or a success alike,
+ * so anything else under that key is a tool this mode switched off. `self.sleep` and `self.wait`
+ * are absent on purpose: they only exist inside a `run_typescript` program, and Vibe never
  * announces one as a call of its own.
  */
 export const OPENCODE_META_TOOLS: ReadonlySet<string> = new Set(["search_tool_functions", "run_typescript"])
@@ -516,8 +517,9 @@ const DENIED_VIBE_TOOLS: readonly string[] = ["read_file", "write_file", "edit",
 
 /**
  * `"opencode"` mode's paragraph: what the model's own tool list is worth, the call that is refused,
- * the one form that runs, what each bridged tool replaces, and the background rule. Live, a note that
- * named the bridged tools as top-level calls had every one of them refused — `unsupported top-level
+ * the one form that runs, what each bridged tool replaces, and the background rule. Live, in the 0.5.1
+ * runs on 3.2.3 and 3.2.4 (2026-12-17), a note that named the bridged tools as top-level calls had every
+ * one of them refused — `unsupported top-level
  * tool "mcp_opencode_host.skill"` — and what ran was a `run_typescript` program awaiting the tool on
  * `tools`. The refusal is the runtime's, so the note spends its words on the form that gets past it.
  */
