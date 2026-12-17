@@ -463,7 +463,10 @@ export const VIBE_IDENTITY =
  * because a tool the model does not already know is one it has no way to call.
  *
  * The skill tail follows the same call form: the bridged `skill` is reached inside a
- * `run_typescript` program like every other bridged tool, in both modes.
+ * `run_typescript` program like every other bridged tool, in both modes. The `"vibe"` half of that is
+ * inferred rather than observed: the ACP-declared server's `model_access: 'programmatic'` is a
+ * property of the server, not of the environment fence, and holds under either mode
+ * (`docs/upstream/acp-mcp-model-access.md`); no `"vibe"`-mode run has recorded a bridged call.
  *
  * The prefix is derived from the server name, so a renamed bridge cannot leave the note
  * naming tools that do not exist.
