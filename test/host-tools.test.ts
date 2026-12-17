@@ -1792,11 +1792,17 @@ describe("the opencode tool mode", () => {
    */
   const EXAMPLE =
     "`{\"code\": \"async function main() { return await tools.mcp_opencode_host.read({ path: 'AGENTS.md' }) }\"}`"
+  /**
+   * The example a session with no `read` gets: the generic form, because a literal call on a tool the
+   * session does not have is a call the model cannot make.
+   */
+  const GENERIC =
+    "`{\"code\": \"async function main() { return await tools.mcp_opencode_host.<tool>({ ... }) }\"}`"
   /** `"opencode"` mode's note: the denied list, the refused call, the form that runs, the tools, the tail. */
-  const NOTE = (tools: string, tail: string) =>
+  const NOTE = (tools: string, tail: string, example = EXAMPLE) =>
     `${DENIED} A top-level call named \`mcp_opencode_host.<tool>\` is refused as an unsupported top-level tool; ` +
     `OpenCode's tools run only inside \`run_typescript\`, awaited on \`tools\` in an \`async function main()\`, as ` +
-    `${EXAMPLE}. \`search_tool_functions\` is not needed; the bridged tools are ${tools}. ` +
+    `${example}. \`search_tool_functions\` is not needed; the bridged tools are ${tools}. ` +
     `Never sleep or poll; after starting background work, end the turn: the result arrives as a message.${tail}`
   const NONE = `${DENIED} This request carried no OpenCode tools, so nothing is bridged for it.`
 
@@ -1818,6 +1824,14 @@ describe("the opencode tool mode", () => {
       // `shell` is not advertised, so Vibe's three command tools are not mapped to a tool this
       // session lacks.
       NOTE("`tools.mcp_opencode_host.read` for `read_file`", ""),
+    ],
+    [
+      "shell only",
+      ["shell"],
+      undefined,
+      // No `read` in the set, so the example is the generic form: a literal call on a tool this
+      // session does not have is a call the model cannot make.
+      NOTE("`tools.mcp_opencode_host.shell` for `bash`, `git_bash` or `powershell`", "", GENERIC),
     ],
     ["nothing carried", [], undefined, NONE],
     [
@@ -1866,7 +1880,7 @@ ${SYSTEM}`)])
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     await h.drive({ prompt: systemPrompt(CATALOGUE, "hello"), tools: [tool("skill")] })
-    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "")
+    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
     const rewritten = [
       "Skills provide specialized instructions and workflows for specific tasks.",
       "Use the mcp_opencode_host.skill tool to load a skill when a task matches its description.",
@@ -1891,7 +1905,7 @@ ${SYSTEM}`)])
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     await h.drive({ prompt: systemPrompt(prose, "hello"), tools: [tool("skill")] })
-    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "")
+    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
     expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${note}\n${prose}`)])
     await h.dispose()
   })
@@ -1965,7 +1979,7 @@ ${SYSTEM}`)])
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     await h.drive({ prompt: systemPrompt(block.join("\n"), "hello"), tools: [tool("skill")] })
-    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "")
+    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
     expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${note}\n${rewritten.join("\n")}`)])
     await h.dispose()
   })

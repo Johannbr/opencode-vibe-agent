@@ -529,7 +529,7 @@ function opencodeHead(prefix: string, tools: readonly string[]): string {
   return (
     `${denied} A top-level call named \`${prefix}.<tool>\` is refused as an unsupported top-level tool; ` +
     `OpenCode's tools run only inside \`run_typescript\`, awaited on \`tools\` in an \`async function main()\`, as ` +
-    `\`${callExample(prefix)}\`. \`search_tool_functions\` is not needed; the bridged tools are ` +
+    `\`${callExample(prefix, tools)}\`. \`search_tool_functions\` is not needed; the bridged tools are ` +
     `${bridgedTools(prefix, tools)}. ` +
     "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
   )
@@ -554,12 +554,15 @@ function bridgedTools(prefix: string, tools: readonly string[]): string {
 
 /**
  * The one literal call the note carries, in the envelope Vibe's own tool takes: a `run_typescript`
- * program awaiting the bridged `read` on `tools`. Written as a JSON payload so a reader can send it
- * unchanged, and the one argument is OpenCode's own.
+ * program awaiting a bridged tool on `tools`. Written as a JSON payload so a reader can send it
+ * unchanged. The tool is one this session has — the bridged `read`, whose one argument is OpenCode's
+ * own, where the request carried it — and the generic form otherwise, because a named call on a tool
+ * the session lacks is a call the model cannot make.
  */
-function callExample(prefix: string): string {
-  const program = `async function main() { return await tools.${prefix}.read({ path: 'AGENTS.md' }) }`
-  return `{"code": ${JSON.stringify(program)}}`
+function callExample(prefix: string, tools: readonly string[]): string {
+  const call =
+    tools.includes("read") ? `tools.${prefix}.read({ path: 'AGENTS.md' })` : `tools.${prefix}.<tool>({ ... })`
+  return `{"code": ${JSON.stringify(`async function main() { return await ${call} }`)}}`
 }
 
 /**

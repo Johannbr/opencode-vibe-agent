@@ -1049,7 +1049,9 @@ natively says there when to prefer it. `"opencode"` mode's note names every brid
 `tools.mcp_opencode_host.<tool>` — or says that request carried none — names the five builtins a call to which is
 denied, and says what the model's own list cannot tell it: a top-level call named `mcp_opencode_host.<tool>` is refused,
 so the call is made inside `run_typescript`, awaiting the tool on `tools` in an `async function main()`, and the note
-carries one literal example of that envelope. It writes the Vibe builtin beside the bridged tool that replaces it, so a
+carries one literal example of that envelope: the bridged `read` where the request carried it, and the generic
+`tools.mcp_opencode_host.<tool>({ ... })` otherwise, since a named call on a tool the session lacks is one the model
+cannot make. It writes the Vibe builtin beside the bridged tool that replaces it, so a
 model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools was read as a description of a list the model did not have: the
 first call went to a Vibe builtin and came back `tool_denied`. A note that named them as top-level calls did worse: every
 call was refused by Vibe's own dispatcher with `unsupported top-level tool "mcp_opencode_host.<tool>"` (`error.code:
