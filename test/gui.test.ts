@@ -34,6 +34,11 @@ function notice(overrides: Partial<Notice> = {}): Notice {
   }
 }
 
+/** The toast an error notice earns, for the cases whose subject is not the toast's shape. */
+function errorToast(message: string): ToastAsk {
+  return { title: "Vibe Agent", description: message, variant: "error", duration: 20 }
+}
+
 /** The toast the window is asked to show (contract 1.21, `ToastSpec`). */
 interface ToastAsk {
   readonly title: string
@@ -384,13 +389,10 @@ describe("what the window shows", () => {
     rig.deliver(notice({ id: "error-2", message: "discovery.failed stopped" }))
     await settled()
 
-    expect(rig.server.called).toEqual([
-      [PLUGIN_ID, "pending"],
-      [PLUGIN_ID, "pending"],
-    ])
+    expect(rig.server.called).toEqual([[PLUGIN_ID, "pending"], [PLUGIN_ID, "pending"]])
     expect(rig.toasts).toEqual([
-      { title: "Vibe Agent", description: "discovery.failed stopped", variant: "error", duration: 20 },
-      { title: "Vibe Agent", description: "runtime.placeholder no runtime was found", variant: "error", duration: 20 },
+      errorToast("discovery.failed stopped"),
+      errorToast("runtime.placeholder no runtime was found"),
     ])
     rig.close()
   })
@@ -418,13 +420,8 @@ describe("a change of server", () => {
     rig.change("ssh:other")
     await settled()
 
-    expect(rig.server.called).toEqual([
-      [PLUGIN_ID, "pending"],
-      [PLUGIN_ID, "pending"],
-    ])
-    expect(rig.toasts).toEqual([
-      { title: "Vibe Agent", description: "discovery.failed stopped", variant: "error", duration: 20 },
-    ])
+    expect(rig.server.called).toEqual([[PLUGIN_ID, "pending"], [PLUGIN_ID, "pending"]])
+    expect(rig.toasts).toEqual([errorToast("discovery.failed stopped")])
     rig.close()
   })
 
