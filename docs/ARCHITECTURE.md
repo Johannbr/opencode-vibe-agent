@@ -1191,10 +1191,11 @@ still running in OpenCode, and its real result arrives later as a wake. The numb
 a bridged MCP call 60.08 s after it starts and fails it with `client interrupt`, the turn ending `cancelled`, while
 injection takes up to ~1.9 s — 45 s leaves a 15 s margin, and a 55 s wait leaves ~3 s and is too close
 (`docs/spikes/0.5.0-native-mode.md` Q5). That margin covers one call. The program the call is awaited in has a budget
-of its own — `max_elapsed_ms=60_000` (`harness/runtime/session/programs.py:5`) — counted from the program's start and
-paused while an approval or hook waits: when it runs out, sleeps end early and the program stops before its next tool
-call, which it reaches as a catchable `ProgramBudgetExceeded` (Vibe's own `run_typescript` description, in
-`harness/core/_native.pyd`). A call already running is not cut by it: a call made from a program is given the full
+of its own — `elapsed_budget_ms=60_000` (`harness/runtime/session/programs.py:5`), handed on as `max_elapsed_ms`
+(`harness/runtime/session/configuration.py:26`) — counted from the program's start and paused while an approval or hook
+waits: when it runs out, sleeps end early and the program stops before its next tool call, and `run_typescript`
+returns `ProgramBudgetExceeded` — Core ends the program rather than throwing, so no `catch` in it sees the stop
+(`harness/core/_native.pyd`). A call already running is not cut by it: a call made from a program is given the full
 budget again, counted from that call's start (`harness/runtime/capabilities/execution.py:133`), so the 45 s answer
 still reaches it, and the budget ends the program at its next call. The note therefore sends a shell or subagent call
 that may run long into a program of its own. The park is one state machine (`Park.state`):

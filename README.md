@@ -264,10 +264,10 @@ normally:
 
 That answer is timed per call. The `run_typescript` program the call is awaited in has a 60 s budget of its own,
 counted from the program's start and paused while an approval or hook waits: when it runs out, sleeps end early and
-the program stops before its next tool call, which is not made — the program receives `ProgramBudgetExceeded`
-instead. A call already running is not cut by it: each call made from a program gets the full budget again, counted
-from that call's start, so it still reaches its 45 s answer. A shell or subagent call that may run long belongs in a
-program of its own, which is what the note tells the model.
+the program stops before its next tool call: the call is not made, and `run_typescript` returns
+`ProgramBudgetExceeded`. A call already running is not cut by it: each call made from a program gets the full budget
+again, counted from that call's start, so it still reaches its 45 s answer. A shell or subagent call that may run long
+belongs in a program of its own, which is what the note tells the model.
 
 The real result then arrives as a new turn carrying
 `<background-result kind="tool" id="host-N" state="completed" tool="<tool>">…</background-result>`, or one of the other
@@ -1014,9 +1014,8 @@ session the host's history stands for.
   after Vibe ends its current turn.
 - **In `"opencode"` mode, each bridged call costs one OpenCode request, and a call with no result at 45 s becomes a
   wake** ([Long calls, asks and wakes](#long-calls-asks-and-wakes)). That answer is timed per call; the
-  `run_typescript` program the call runs in has its own 60 s budget, and a call after that is not made: the program
-  receives `ProgramBudgetExceeded` instead. A shell or subagent call that may run long belongs in a program of its
-  own.
+  `run_typescript` program the call runs in has its own 60 s budget, and a call after that is not made: `run_typescript`
+  returns `ProgramBudgetExceeded`. A shell or subagent call that may run long belongs in a program of its own.
 - **In `"vibe"` mode, host MCP tools are capped at 60 s.** Vibe caps every tool call an ACP *client* provides, and this
   plugin declares its bridged tools that way; a call that outlasts the cap fails closed with an `isError` result and
   the step aborts. Servers in Vibe's own `config.toml` run natively and are not affected. Upstream:

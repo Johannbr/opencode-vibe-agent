@@ -531,7 +531,8 @@ const DENIED_VIBE_TOOLS: readonly string[] = ["read_file", "write_file", "edit",
  * `tools`. The refusal is the runtime's, so the note spends its words on the form that gets past it.
  * The budget is Vibe's `max_elapsed_ms=60_000` for the whole program, counted from the program's
  * start and paused while an approval or hook waits: when it runs out, sleeps end early and the
- * program stops before its next tool call, which it reaches as a catchable `ProgramBudgetExceeded`.
+ * program stops before its next tool call: Core ends the program there and `run_typescript` returns
+ * `ProgramBudgetExceeded`, which no `catch` in the program sees.
  * A call already running is not cut by it — its own timeout is the full budget again, counted from
  * that call's start (`harness/runtime/capabilities/execution.py:133`) — so it still reaches the 45 s
  * answer timed per bridged call (§4.6). The note sends a call that may run long into a program of
