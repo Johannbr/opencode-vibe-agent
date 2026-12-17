@@ -181,9 +181,11 @@ ships it (the plugin never sets `system_prompt_id`, which would switch off the p
 `model_system_prompts`) plus OpenCode's system prompt inside the user turn as an `<opencode-system>` block, because
 ACP has no system append ([mistral-vibe#1703](https://github.com/mistralai/mistral-vibe/issues/1703)). That block
 opens with a short note on where the model runs, which of OpenCode's tools it can reach — naming the bridged tool that
-replaces each Vibe builtin — and points the catalogue's `<available_skills>` at the bridged `skill` loader; a prompt
-carries it again when it changed, one sentence saying it replaces the earlier one, and after a compaction — Vibe's own
-included, reported as its compaction checkpoint. The record is memory only, so a plugin restart re-sends it once
+replaces each Vibe builtin — and points the catalogue's `<available_skills>` at the bridged `skill` loader. The loader
+is named inside that block, so a reworded catalogue and an MCP server's own `<server>:<skill>` entry are pointed at it
+too. The block is carried again when it changed, with one sentence saying it replaces the earlier one, and after a
+compaction — Vibe's own included, reported as its compaction checkpoint. The record is memory only, so a plugin
+restart re-sends it once
 ([ARCHITECTURE §3.2](docs/ARCHITECTURE.md#32-turns), [§4.6](docs/ARCHITECTURE.md#46-host-tool-bridge-on-by-default)).
 A request that passes no `subagent` leaves the session with no delegation tool at all, which is said once as
 `tools.no-delegation`.
@@ -242,11 +244,13 @@ this mode the bridge is the only route a tool has into the turn.
 
 What that leaves is a session whose tools are the ones OpenCode passed, and nothing else: your Vibe connectors and
 `~/.vibe/skills` are switched off, and what happens to a `~/.vibe/config.toml` server is in
-[Known limitations](#known-limitations). The session's opening
-note names each one by its exact `mcp_opencode_host.<tool>` name — a deferred tool the model cannot name is a tool it
-cannot call. Every OpenCode tool is bridged, including the ones `vibe` mode withholds because Vibe has an equivalent, so
-`read`, `write`, `edit`, `grep`, `glob`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent`
-and `execute` are all OpenCode's own code, renderers and permission rules — plus `list` on a host that offers it.
+[Known limitations](#known-limitations). Vibe still lists five of its own tools to the model — `read_file`, `write_file`,
+`edit`, `bash` and `skill` — and each call to one is denied; its `search_tool_functions` and `run_typescript` stay beside
+them and run, and neither of them reaches OpenCode's tools. What is bridged is deferred, so the session's opening note
+names every tool by its exact `mcp_opencode_host.<tool>` call name and names the bridged tool that replaces each of the
+five. Every OpenCode tool is bridged, including the ones `vibe` mode withholds because Vibe has an equivalent, so `read`,
+`write`, `edit`, `grep`, `glob`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent` and
+`execute` are all OpenCode's own code, renderers and permission rules — plus `list` on a host that offers it.
 
 #### Long calls, asks and wakes
 
@@ -1019,11 +1023,10 @@ session the host's history stands for.
 
 - **In `"opencode"` mode, Vibe still lists five of its own tools to the model.** `read_file`, `write_file`, `edit`,
   `bash` and `skill` stay in the model's own list on 3.2.3 and 3.2.4 whatever the six levers say, and every call to one
-  of them is denied. `search_tool_functions` and `run_typescript` stay beside them and do run; neither is a route to
-  OpenCode's tools. OpenCode's tools are exposed as deferred MCP tools: they are not in that list, and the
-  `search_tool_functions` calls observed here did not return them. The session's opening note names each one by its
-  exact `mcp_opencode_host.<tool>` call name and names the bridged tool that replaces each Vibe builtin, and live runs on
-  3.2.3 and 3.2.4 call the bridged tools first, with no denied call ([Tool modes](#tool-modes)). Upstream:
+  of them is denied. OpenCode's tools are deferred MCP tools there, which that list does not carry and the
+  `search_tool_functions` calls observed here did not return, so the exact `mcp_opencode_host.<tool>` names in the
+  session's opening note are the route the model has ([Tool modes](#tool-modes)). Live runs on 3.2.3 and 3.2.4 call the
+  bridged tools first, with no denied call. Upstream:
   [mistral-vibe#1552](https://github.com/mistralai/mistral-vibe/issues/1552),
   [mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692), draft
   [docs/upstream/acp-mcp-model-access.md](docs/upstream/acp-mcp-model-access.md).
@@ -1102,9 +1105,6 @@ session the host's history stands for.
   the first start registers the provider and begins its discovery pass, so a message sent while that pass runs can fail
   once with "Model unavailable", and a resend after it finishes works
   ([Models and reasoning effort](#models-and-reasoning-effort)).
-- **In `"opencode"` mode, the `<available_skills>` rewrite matches OpenCode 2.5.1's wording.** If OpenCode rewords
-  "skill tool", the catalogue keeps naming a tool the session does not have, and a model that calls Vibe's own skill
-  gets one failed part and the turn continues.
 
 #### By design or in this plugin
 
