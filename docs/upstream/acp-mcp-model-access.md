@@ -33,8 +33,9 @@ its exact `mcp_opencode_host.<tool>` name runs.
 A client whose session must run nothing but the declared server's tools sets `VIBE_ENABLED_TOOLS` to that server's
 prefix and lists the native names in `VIBE_DISABLED_TOOLS`. Under that fence the declared tools are still deferred and
 `search_tool_functions` answers with none of them, while the model's own tool list still offers `read_file`,
-`write_file`, `edit`, `bash`, `skill`, `run_typescript` and `search_tool_functions`, each of which is denied per call
-(`tool_denied`, [#1552](https://github.com/mistralai/mistral-vibe/issues/1552)). The only route into a turn is then a
+`write_file`, `edit`, `bash`, `skill`, `run_typescript` and `search_tool_functions`: a call to one of the first five is
+denied per call (`tool_denied`, [#1552](https://github.com/mistralai/mistral-vibe/issues/1552)), while the two meta
+tools run and reach none of the server's tools. The only route into a turn is then a
 call whose tool name is written out in full — `mcp_opencode_host.<tool>` — which the client can only put in a system
 message or a prompt.
 

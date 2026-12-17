@@ -476,28 +476,20 @@ const BUILTIN_EQUIVALENTS: ReadonlyArray<readonly [string, readonly string[]]> =
   ["question", ["ask_user_question"]],
 ]
 
-/** One mapping's builtin list as prose: `` `a` ``, `` `a` or `b` ``, and so on. */
-function orList(names: readonly string[]): string {
-  const quoted = names.map((name) => `\`${name}\``)
-  return quoted.length < 2
-    ? quoted.join("")
-    : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`
+/** A run of names as the note writes it: `` `a`, `b` ``, or `` `a` and `b` `` with a conjunction. */
+function listed(names: Iterable<string>, conjunction?: string): string {
+  const quoted = [...names].map((name) => `\`${name}\``)
+  if (conjunction === undefined || quoted.length < 2) return quoted.join(", ")
+  return `${quoted.slice(0, -1).join(", ")} ${conjunction} ${quoted[quoted.length - 1]}`
 }
 
 /**
- * The Vibe tools that stay in the model's own tool list in this mode, where every call is denied
+ * The Vibe builtins that stay in the model's own tool list in this mode, where every call is denied
  * (`docs/spikes/0.5.0-native-mode.md`, Q1). Named, because the note has to say what the list the
- * model can see is worth: it is the list a call comes from, and every name on it fails.
+ * model can see is worth: it is the list a call comes from, and every one of these fails. The meta
+ * tools complete that list and are not denied — `OPENCODE_META_TOOLS` runs, it just reaches nothing.
  */
-export const DENIED_VIBE_TOOLS: readonly string[] = [
-  "read_file",
-  "write_file",
-  "edit",
-  "bash",
-  "skill",
-  "run_typescript",
-  "search_tool_functions",
-]
+export const DENIED_VIBE_TOOLS: readonly string[] = ["read_file", "write_file", "edit", "bash", "skill"]
 
 /**
  * `"opencode"` mode's paragraph: what the model's own tool list is worth, the bridged names and
@@ -508,12 +500,12 @@ export const DENIED_VIBE_TOOLS: readonly string[] = [
  */
 function opencodeHead(prefix: string, tools: readonly string[]): string {
   const denied =
-    `Your tool list is Vibe's own — ${DENIED_VIBE_TOOLS.map((tool) => `\`${tool}\``).join(", ")} — and every call ` +
-    "to one of them is denied, so never call them."
+    `Your tool list is Vibe's own — ${listed(DENIED_VIBE_TOOLS)} — and every call to one of them is denied; ` +
+    `${listed(OPENCODE_META_TOOLS, "and")} run but reach none of OpenCode's tools. Never call any of them.`
   if (tools.length === 0) return `${denied} This request carried no OpenCode tools, so nothing is bridged for it.`
   const offered = new Set(tools)
   const map = BUILTIN_EQUIVALENTS.flatMap(([bridged, builtins]) =>
-    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for ${orList(builtins)}`] : [],
+    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for ${listed(builtins, "or")}`] : [],
   ).join(", ")
   return (
     `${denied} OpenCode's tools are deferred: they are not in that list, and \`search_tool_functions\` cannot find ` +

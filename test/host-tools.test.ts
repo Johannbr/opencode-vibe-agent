@@ -31,7 +31,6 @@ import {
   BRIDGE_SERVER,
   DEFAULT_TOOL_MODE,
   decideHostTools,
-  DENIED_VIBE_TOOLS,
   KIND_HEADER,
   ROUTE_HEADER,
   SESSION_HEADER,
@@ -1751,7 +1750,6 @@ describe("the opencode tool mode", () => {
     // A deferred tool has no route into the turn but a call made from the name the note writes,
     // and the builtins on the model's own list are the calls it must not make.
     expect(prompt).toContain("tool calls named exactly mcp_opencode_host.")
-    for (const denied of DENIED_VIBE_TOOLS) expect(prompt).toContain(`\`${denied}\``)
     await h.dispose()
   })
 
@@ -1779,13 +1777,15 @@ describe("the opencode tool mode", () => {
   })
 
   /**
-   * The sentence the note opens with in this mode: the list the model can see, by name, and that
-   * every call on it is denied. Written out, because that list is the trap the note exists to
-   * close — the model reads a tool it has as a tool it can call.
+   * The sentence the note opens with in this mode: the list the model can see, by name, split into
+   * the builtins a call to which is denied and the meta tools that run and still reach nothing.
+   * Written out, because that list is the trap the note exists to close — the model reads a tool it
+   * has as a tool it can call.
    */
   const DENIED =
-    "Your tool list is Vibe's own — `read_file`, `write_file`, `edit`, `bash`, `skill`, `run_typescript`, " +
-    "`search_tool_functions` — and every call to one of them is denied, so never call them."
+    "Your tool list is Vibe's own — `read_file`, `write_file`, `edit`, `bash`, `skill` — and every call to one of " +
+    "them is denied; `search_tool_functions` and `run_typescript` run but reach none of OpenCode's tools. Never call " +
+    "any of them."
   /** `"opencode"` mode's note: the denied list, the deferred call form, the map, the tail. */
   const NOTE = (names: string, map: string, tail: string) =>
     `${DENIED} OpenCode's tools are deferred: they are not in that list, and \`search_tool_functions\` cannot find ` +

@@ -1024,11 +1024,12 @@ bridge by its prefix and says to read a bridged tool's description before its fi
 natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried by its exact
 `mcp_opencode_host.<tool>` name — or says that request carried none — says those tools are deferred, that
 `search_tool_functions` cannot find them and that the way in is a call named exactly that, names the Vibe tools left in
-the model's own list and says every call to one is denied, and maps each Vibe builtin the request offers a replacement
-for to that bridged tool, so a model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call
-instead. Live, a note that named only the bridged tools was read as a description of a list the model did not have: the
-first call went to a Vibe builtin and came back `tool_denied`. That list is version-keyed with `VIBE_DISABLED_TOOLS`, so
-a release that adds a builtin leaves one name the note does not carry (Q1). It adds the
+the model's own list — the five builtins a call to which is denied, and the two meta tools that run and reach none of
+the bridged ones — and maps each Vibe builtin the request offers a replacement for to that bridged tool, so a model that
+would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the
+bridged tools was read as a description of a list the model did not have: the first call went to a Vibe builtin and came
+back `tool_denied`. Those names track what Vibe 3.2.x still lists under the six `OPENCODE_TOOL_ENV` levers (Q1), not the
+`VIBE_DISABLED_TOOLS` denylist, so a release that renames or adds a builtin needs that list updated. It adds the
 one thing a model cannot guess:
 a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
