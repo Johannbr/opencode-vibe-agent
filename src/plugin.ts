@@ -117,8 +117,14 @@ interface CatalogCache {
   readonly version?: string
 }
 
-/** How long a cached catalogue is trusted before discovery runs again. */
-const CATALOG_TTL_MS = 6 * 60 * 60 * 1000
+/**
+ * How long a cached catalogue is trusted before discovery runs again (ARCHITECTURE §3.7).
+ *
+ * It bounds activation and the running process alike: the background tick sleeps exactly
+ * this long between flights, so a host that lives for days re-discovers on the same clock a
+ * host that restarted would.
+ */
+export const CATALOG_TTL_MS = 6 * 60 * 60 * 1000
 
 /**
  * Bumped whenever what a catalogue entry holds changes. A cache written by an
@@ -703,32 +709,48 @@ export default Plugin.define({
       // A refresh that starts after teardown must not spawn a child, so the
       // controller is aborted by the finalizer above (which also joins it).
       const refresh = Effect.gen(function* () {
-        if (runtime === undefined) return
-        const discovered = yield* Effect.promise(() =>
-          discover(discoveryInput({ binary: runtime.binary, args, containment, env, signal: discovery.signal }))
-            // A refresh that fails publishes no provider and therefore no route, and the
-            // catch below is silent by design, so this line is the only trace such a
-            // failure leaves (ARCHITECTURE §3.7). It is produced for every error, never
-            // only for the shapes `discoveryFailureLine` names.
-            .then((found) => {
-              if (found.warning) notifier.notify("warning", `discovery.cleanup ${sanitize(found.warning)}`)
-              if (found.restore) notifier.notify("warning", `discovery.restore ${sanitize(found.restore)}`)
-              return found
-            })
-            .catch((error: unknown) => {
-              const line = discoveryFailureLog(error, discovery.signal.aborted)
-              if (line !== undefined) notifier.notify("error", line)
-              throw error
-            }),
-        )
+        // No runtime: the placeholder catalogue is not a discovery's business, and the
+        // sentence activation raised is the whole answer a trigger gets (§3.10).
+        if (runtime === undefined) return { added: [], removed: [], failure: runtimePlaceholder(resolved.error) }
+        // A failure publishes no provider and therefore no route, and nothing else here
+        // reports it, so this line is the only trace such a failure leaves (§3.7). It is
+        // produced for every error, never only for the shapes `discoveryFailureLine` names.
+        const attempt = yield* Effect.promise(async () => {
+          try {
+            const found = await discover(
+              discoveryInput({ binary: runtime.binary, args, containment, env, signal: discovery.signal }),
+            )
+            if (found.warning) notifier.notify("warning", `discovery.cleanup ${sanitize(found.warning)}`)
+            if (found.restore) notifier.notify("warning", `discovery.restore ${sanitize(found.restore)}`)
+            return { found, failure: undefined }
+          } catch (error) {
+            const failure = discoveryFailureLog(error, discovery.signal.aborted)
+            if (failure !== undefined) notifier.notify("error", failure)
+            return { found: undefined, failure }
+          }
+        })
+        if (attempt.found === undefined) {
+          // A refresh cut short by teardown reports nothing, so there is nothing to answer
+          // with either: the trigger was a shutdown's casualty, not a failure.
+          return attempt.failure === undefined
+            ? { added: [], removed: [] }
+            : { added: [], removed: [], failure: attempt.failure }
+        }
+        const discovered = attempt.found
+        // Discovery can win its race with the abort. What follows would publish a
+        // catalogue after the runtime was disposed, which is the one thing the abort
+        // exists to prevent (§3.7), so the flight that lost ends here instead.
+        if (discovery.signal.aborted) return { added: [], removed: [] }
         const next = catalogueRefresh({ discovered, catalog, image, now: Date.now(), runtime })
         // The case that registers a provider with no model and, until now, said nothing:
         // a discovery that ran and named none. Activation cannot report it, because there
         // the same condition is "no cache yet", which is the ordinary first start.
         if (next === undefined) {
-          notifier.notify("error", catalogEmptyLine())
-          return
+          const line = catalogEmptyLine()
+          notifier.notify("error", line)
+          return { added: [], removed: [], failure: line }
         }
+        const moved = catalogueDiff(catalog, next.row.models)
         catalog = [...next.row.models]
         image = next.row.image === true
         // The discovery has just written Vibe's own catalogue, so this is the read that sees
@@ -739,8 +761,8 @@ export default Plugin.define({
         // evidence that the next six hours need no Python cold start (§3.7).
         //
         // Persisting and reloading are what a successful discovery can still fail at, and
-        // the catch around this refresh is silent: an exit keeps the reason, so a failure
-        // reads as one line instead of disappearing (§3.7).
+        // an exit keeps the reason, so a failure reads as one line instead of
+        // disappearing (§3.7).
         const published = yield* Effect.exit(
           Effect.gen(function* () {
             yield* ctx.storage.set(STORAGE_CATALOG, next.row as never)
@@ -748,18 +770,29 @@ export default Plugin.define({
           }),
         )
         if (Exit.isFailure(published) && (Cause.hasFails(published.cause) || Cause.hasDies(published.cause))) {
-          notifier.notify("error", catalogPublishLine(Cause.squash(published.cause)))
+          const line = catalogPublishLine(Cause.squash(published.cause))
+          notifier.notify("error", line)
+          return { added: [], removed: [], failure: line }
         }
-      }).pipe(Effect.catchCause(() => Effect.void))
+        return moved
+      })
+      // One discovery at a time, whichever of the four triggers asked (§3.7): a flight
+      // starts no child for itself, and the wait is discovery's own. Activation, the
+      // background tick, the command and a missing-model error all reach it through here.
+      const refreshCatalogue = singleFlight(() =>
+        // A defect in the refresh is a catalogue that did not move, not a failed activation
+        // or a subscription that stops listening (§2.4): the flight answers an empty diff and
+        // the next trigger tries again.
+        Effect.runPromise(refresh.pipe(Effect.catchCause(() => Effect.succeed({ added: [], removed: [] })))),
+      )
       // Only a missing or stale cache is refreshed; a fresh one is served as is. The spare
       // starts after that fiber finishes rather than beside it: discovery boots a runtime of
       // its own, and two Python cold starts at once only make each other slower (§3.1).
       if (!cached || Date.now() - cached.fetched > CATALOG_TTL_MS) {
-        yield* Effect.forkScoped(warmAfterRefresh(refresh, warm))
+        yield* Effect.forkScoped(warmAfterRefresh(Effect.promise(() => refreshCatalogue()), warm))
       } else {
         warm()
       }
-
     }).pipe(Effect.orDie),
 })
 
@@ -873,6 +906,32 @@ export function catalogPublishLine(cause: unknown): string {
  */
 export function warmAfterRefresh(refresh: Effect.Effect<void>, warm: () => void): Effect.Effect<void> {
   return refresh.pipe(Effect.andThen(Effect.sync(warm)))
+}
+
+/**
+ * At most one discovery at a time (ARCHITECTURE §3.7).
+ *
+ * Every trigger reaches the same refresh: activation, the background tick, the manual
+ * command, and the error the host reports for a model it does not hold. Two that run at
+ * once boot two runtimes — two Python cold starts that only make each other slower — and
+ * write the cache row twice, so the second trigger joins the flight the first started. The
+ * wait needs no bound of its own: discovery is what ends it, and a teardown closes the
+ * child through the signal the discovery was started with.
+ *
+ * The flight is forgotten when it settles, so the trigger *after* one finished is a new
+ * discovery: a refresh that already answered cannot be the cache's next renewal.
+ */
+export function singleFlight<T>(run: () => Promise<T>): () => Promise<T> {
+  let flight: Promise<T> | undefined
+  return () => {
+    const running = flight
+    if (running !== undefined) return running
+    const started = run().finally(() => {
+      flight = undefined
+    })
+    flight = started
+    return started
+  }
 }
 
 /** What one refresh established, and the row the cache keeps it in. */
@@ -1189,6 +1248,31 @@ export interface CommandSubmission {
 /** The session prompt a command submits through. */
 export interface CommandSubmitter {
   prompt(input: CommandSubmission): Effect.Effect<unknown, unknown>
+}
+
+/** What one discovery changed about the model ids this provider publishes (ARCHITECTURE §3.7). */
+export interface CatalogueDiff {
+  readonly added: readonly string[]
+  readonly removed: readonly string[]
+  /** The line the refresh raised, when discovery failed or its catalogue could not be published. */
+  readonly failure?: string
+}
+
+/**
+ * The ids one discovery moved, compared with what the provider was serving.
+ *
+ * Ids, not entries: a level set or a window that changed is published by the reload, but a
+ * model a user can select only arrived or left with its id. Order is the catalogue's, so
+ * the line a user reads lists the ids in the order the runtime advertised them.
+ */
+export function catalogueDiff(before: readonly CatalogModel[], after: readonly CatalogModel[]): CatalogueDiff {
+  const served = new Set(before.map((model) => model.id))
+  const discovered = new Set(after.map((model) => model.id))
+  const added: string[] = []
+  for (const model of after) if (!served.has(model.id)) added.push(model.id)
+  const removed: string[] = []
+  for (const model of before) if (!discovered.has(model.id)) removed.push(model.id)
+  return { added, removed }
 }
 
 /**

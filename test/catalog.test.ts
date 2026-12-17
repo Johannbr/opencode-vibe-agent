@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { DiscoveryRefused, discover, teardownMechanism, teardownRemainder, type DiscoverInput } from "../src/catalog.ts"
+import { singleFlight } from "../src/plugin.ts"
 import { ContainmentError, observeTaskkillExit, running, stopAll } from "../src/runtime/process.ts"
 import { exitingChild } from "./lib/exiting.ts"
 import { AGENT, waitFor } from "./lib/harness.ts"
@@ -45,6 +46,11 @@ function modelValues(stateDir: string): string[] {
 /** How many `model` writes the fake received: the catalogue load, and any model switched to. */
 function modelWrites(stateDir: string): number {
   return modelValues(stateDir).length
+}
+
+/** How many discovery children the fake served: one `session/new` per child. */
+function discoveries(stateDir: string): number {
+  return log(stateDir).filter((entry) => entry.ev === "recv" && entry.method === "session/new").length
 }
 
 /**
@@ -236,6 +242,25 @@ describe("A2 discovery", () => {
     const f = fixture({ models: MODELS, initialModels: [MODELS[0]!.id] })
     await discover({ binary: process.execPath, args: f.args, env: process.env })
     expect(log(f.stateDir).filter((entry) => entry.method === "session/prompt")).toHaveLength(0)
+  })
+
+  test("one discovery runs at a time, and a trigger after it settled discovers again", async () => {
+    // Activation, the background tick, the manual command and a missing-model error all
+    // reach the same refresh. Each one that starts its own discovery boots a second runtime
+    // beside the first — two Python cold starts that only make each other slower — and
+    // writes the cache row twice (§3.7). What is measured is the children the fake saw.
+    const f = fixture({ models: MODELS, initialModels: [MODELS[0]!.id] })
+    const refresh = singleFlight(() => discover({ binary: process.execPath, args: f.args, env: process.env }))
+    const [first, second] = await Promise.all([refresh(), refresh()])
+    // The same flight, not two that happen to agree.
+    expect(second).toBe(first)
+    expect(first.models.map((model) => model.id)).toEqual(MODELS.map((model) => model.id))
+    expect(discoveries(f.stateDir)).toBe(1)
+
+    // The flight is not a one-shot: the cache expires again, and the next trigger is a new
+    // discovery rather than the answer of the one that already finished.
+    await refresh()
+    expect(discoveries(f.stateDir)).toBe(2)
   })
 
   test("the child is the user's own environment minus MISTRAL_API_KEY", async () => {
