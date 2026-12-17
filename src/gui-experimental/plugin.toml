@@ -7,7 +7,8 @@
 
 id = "opencode-vibe-agent"
 name = "Vibe Agent"
-# Kept in step with package.json by hand; the manifest requires a version of its own.
+# The manifest requires a version of its own; `bun run verify:release-version` holds it to
+# package.json's.
 version = "0.5.0"
 contract = "1.21"
 description = "Shows the plugin's warnings and errors where the desktop app can interrupt: a toast in the window, an OS notification when it is not in front."
