@@ -70,10 +70,6 @@ function host<T>(fake: PluginOptions): T {
   return fake as T
 }
 
-/** The two refusals a case makes the host's publish throw, one per step it can fail at. */
-const WRITE_REFUSED = "the row's write was refused"
-const RELOAD_REFUSED = "the reload was refused"
-
 /**
  * What a case makes the host fail at, once, and where the commands activation registers land
  * (ARCHITECTURE §3.7). One seam for both steps the publish takes, because what a case decides is
@@ -138,7 +134,7 @@ function providerRig(seams: HostSeams = {}): ProviderRig {
       reload: () =>
         Effect.sync(() => {
           reloads += 1
-          if (seams.failReloadOnce === true && reloads === 1) throw new Error(RELOAD_REFUSED)
+          if (seams.failReloadOnce === true && reloads === 1) throw new Error("the reload was refused")
           run()
         }),
       // A publish reads neither: the table those answer is the host's own, and this rig stands
@@ -173,7 +169,7 @@ function context(
         Effect.sync(() => {
           if (key !== STORAGE_CATALOG) return void rows.set(key, value)
           writes += 1
-          if (seams.failWriteOnce === true && writes === 1) throw new Error(WRITE_REFUSED)
+          if (seams.failWriteOnce === true && writes === 1) throw new Error("the row's write was refused")
           rows.set(key, value)
         }),
       remove: (key: string) => Effect.sync(() => void rows.delete(key)),
