@@ -662,11 +662,12 @@ refresh is what makes the resend work. A reload is the transform run again, and 
 activation holds when it runs, so the flight hands it the discovered list *before* the reload that publishes it: assigned
 afterwards, a cold start serves the empty list it started on and a refresh serves the one it replaced, both with no line
 saying so. A publish that fails before the row is written puts the list that was actually there back, so the next flight
-measures the same change rather than finding nothing to do; a reload that fails after the write keeps the discovered list,
-because that is what the stored row names and what the next activation reads. The refresh publishes no provider when it
-fails, and nothing above it looks at the cause, so each way it can end without a published catalogue reports itself in
-exactly one line — the flight's own; a command reporting that failure answers on the surfaces and writes none (§3.11). A
-failure reports `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape
+measures the same change rather than finding nothing to do; a reload that fails after the write keeps the discovered
+list, because that is what the stored row names and what the next activation reads, and the next refresh retries that
+reload, because no later discovery measures a change to publish. The refresh publishes no provider when it fails, and
+nothing above it looks at the cause, so each way it can end without a published catalogue reports itself in exactly one
+line — the flight's own; a command reporting that failure answers on the surfaces and writes none (§3.11). A failure
+reports `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape
 it cannot read — a null-prototype rejection and a throwing `cause` getter included, and an empty or whitespace-only reason
 counted as unreadable, because a line that names nothing is as invisible as no line. A discovery that returns no model
 reports `catalog.empty` and leaves the list the cache already held, and a catalogue that cannot be persisted, or a
