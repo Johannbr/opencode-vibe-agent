@@ -4,6 +4,71 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] — 2026-12-18
+
+### Fixed
+
+- **A bridged tool is reached from `run_typescript` in the default `"opencode"` mode.** Vibe refuses a top-level call
+  named `mcp_opencode_host.<tool>` with `unsupported top-level tool`, and 0.5.0's note asked the model for that call, so
+  OpenCode's tools were unreachable there. The note now writes the form that runs — awaiting
+  `tools.mcp_opencode_host.<tool>(…)` in an `async function main()` — names each bridged tool with the Vibe builtin it
+  replaces, and says a program has 60 s. Vibe still lists `read_file`, `write_file`, `edit`, `bash` and `skill` of its
+  own, every call to one is denied, and `search_tool_functions` and `run_typescript` stay beside them and run; the
+  catalogue's loader line and the bundled skill carry the same call, with the `{ id }` the loader takes.
+- **Discovery leaves your Vibe model as it found it.** Loading Vibe's remote catalogue writes the `model` config option,
+  and Vibe persists whatever that write names as your own default, so a refresh moved it every time; the load now
+  repeats the value `session/new` answered for `model`, which is a no-op for that configuration. A model entry that
+  names no thinking levels is still switched to for them, and the discovery session is returned to the model it opened
+  with over ACP before teardown, armed before the switch so a step that throws restores it too. A restore the runtime
+  refuses is one `discovery.restore` warning beside a catalogue that is served anyway, or a sentence riding the
+  `discovery.failed` line when discovery itself failed.
+- **A session continued in vibe-agent no longer re-sends or loses the turns another provider answered.** A seed renders
+  the whole prompt, but the ids it recorded were cut at the stored history's last user message, so a prompt whose own
+  message the host had not stored yet recorded none of the foreign answers it had just rendered, and the next request
+  read them as new history: a catch-up when the last delivered user message was still there, the whole transcript again
+  when it was not. The seed's edge is the prompt's last user message, not the history's.
+- **A first start with an empty cache publishes the models discovery found.** The refresh handed the transform the list
+  it was replacing, so a cold start registered a provider with no model and said nothing — no failure line, no
+  `catalog.empty`, no notice — and `/vibe-refresh-models` named a model the provider did not hold until the next
+  process. The flight now hands the transform the discovered catalogue before the reload, and a write that failed
+  restores the list that was there, so the next flight measures the same change and republishes it.
+
+### Added
+
+- **The model catalogue refreshes while OpenCode runs.** A background tick discovers again every six hours from
+  activation, through one flight that a second trigger joins instead of starting a runtime beside it; a
+  `Model unavailable: vibe-agent/<id>` session error starts the same refresh, so the resend after it finds the model,
+  and a reload that failed after the row was written is owed and repaid by the next refresh rather than left until the
+  next process. `/vibe-refresh-models` runs it on demand and answers in one line — the model ids added or removed,
+  `no change`, or the line a failed discovery wrote — as a notice on the surface that is running.
+
+### Changed
+
+- **Built against OpenCode 2.6.0.** `@opencode/plugin`, `@opencode/client` and `@opencode/schema` move from the 2.4.2
+  pins to 2.6.0, and the 2.4.2 floor stays: nothing the plugin imports is new in 2.6.0, it calls no host
+  `tools.shell()`, and it reads no return value from a command's `execute`, so 2.6.0 shortening the shell result and
+  returning `void` there never reaches it.
+- **A model your plan leaves out is absent from the list.** Vibe's own model option already leaves those entries out on
+  3.2.3 and 3.2.4, so discovery never publishes one and this plugin has no name to drop.
+- **The desktop notices are a Psychoscript plugin, the format OpenCode 2.6.0 reads.** `exports["./gui-experimental"]`
+  points at `src/gui-experimental/plugin.toml` and the window half it names, `init.js`, and the legacy CommonJS bundle
+  is gone; a warning or an error still shows once per id as a toast, with the system notification the host raises while
+  the window is not in front, and an `info` notice stays a log line. A desktop app of 2.4.2 through 2.5.x reads only a
+  CommonJS bundle from that subpath, so there this package loads no notice and the TUI is where they appear.
+- **A `limit.context` of your own overrides the window this provider publishes.** The window still comes from Vibe's
+  catalogue file, because ACP publishes none, and a model missing from that file keeps OpenCode's 200 000 default; the
+  override is how a model the catalogue does not list gets its real window, verified live on 2.4.2 and 2.6.0, and the
+  output limit it publishes is kept.
+- **The `<available_skills>` rewrite matches the block's structure.** The loader sentence goes in at `<available_skills>`
+  wherever the host's own prose sits, so a reworded catalogue is still pointed at the bridged `skill` loader, and a
+  2.6.0 MCP entry's `<server>:<skill>` name — the server's `/` escaped as `%2F` — comes back byte for byte. The
+  replacement ends in `call`, which keeps the host's sentence grammatical.
+- **An interrupted turn's follow-up through `opencode run` proceeds.** 0.5.0 recorded a 2.4.2 CLI that posted nothing
+  after one and waited; on 2.6.0 the follow-up proceeds and `session/load`s the session.
+- **Known limitations are grouped by who can lift them.** *Waiting on Vibe*, *Waiting on OpenCode* and *By design or in
+  this plugin* separate what an upstream release fixes from what this package decides and what your own configuration
+  settles, so a limit is looked up by who owns it.
+
 ## [0.5.0] — 2026-12-17
 
 ### Changed
