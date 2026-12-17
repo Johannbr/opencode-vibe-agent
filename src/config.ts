@@ -181,11 +181,15 @@ export function isToolMode(value: unknown): value is ToolMode | undefined {
 /**
  * The Vibe tools `"opencode"` mode still lets the model call: its own discovery and
  * programmatic routes, which have no OpenCode equivalent, so denying them would guard nothing
- * (the spike in `docs/spikes/0.5.0-native-mode.md`, Q1). The route to a bridged tool is its
- * exact `mcp_opencode_host.<tool>` name, which the note writes out (Q3). The names are the
- * exact `_meta.tool_name` values of a `tool_call`, a denial or a success alike, so anything
- * else under that key is a tool this mode switched off. `self.sleep` and `self.wait` are
- * absent on purpose: they only exist inside a `run_typescript` program, and Vibe never
+ * (the spike in `docs/spikes/0.5.0-native-mode.md`, Q1). A bridged tool is reached from inside a
+ * `run_typescript` program, by its `mcp_opencode_host.<tool>` name on `tools`, and never as a
+ * top-level call, which the 0.5.1 live runs on 3.2.3 and 3.2.4 refused (2026-12-17). The 0.5.0
+ * spike's `q5-program` looked otherwise only because ACP announced the call nested inside its
+ * program under the inner tool's name, and no run has shown a top-level call that ran (Q3), so the
+ * note writes the program out.
+ * The names are the exact `_meta.tool_name` values of a `tool_call`, a denial or a success alike,
+ * so anything else under that key is a tool this mode switched off. `self.sleep` and `self.wait`
+ * are absent on purpose: they only exist inside a `run_typescript` program, and Vibe never
  * announces one as a call of its own.
  */
 export const OPENCODE_META_TOOLS: ReadonlySet<string> = new Set(["search_tool_functions", "run_typescript"])
@@ -328,19 +332,24 @@ export const TOOL_STEERS: Readonly<Record<string, string>> = {
  * `Model "<provider>/<id>" is not available.` (`tool/plugin/subagent.ts:88`).
  *
  * Two clauses follow the mode, and only those: `"vibe"` mode leaves Vibe's own wait tool available,
- * so the ban has to name it, and `"opencode"` mode bridges `execute` like every other tool, so the
- * retry names the tool the model can call.
+ * so the ban has to name it, and `"opencode"` mode reaches a bridged tool only from inside a
+ * `run_typescript` program, so the retry is a bridged call inside a bridged one — a top-level
+ * `mcp_opencode_host.execute` is refused (`opencodeHead`).
  */
 function subagentSteer(mode: ToolMode): string {
   const wait = mode === "vibe" ? ", including with your own wait tool" : ""
-  const execute = mode === "vibe" ? "`execute`" : `\`${BRIDGE_PREFIX}.execute\``
+  const lookup =
+    mode === "vibe"
+      ? "look the id up inside `execute` with `await tools.opencode.models({ provider, query })`"
+      : "run `await tools.opencode.models({ provider, query })` inside " +
+        `\`tools.${BRIDGE_PREFIX}.execute(...)\` from \`run_typescript\``
   return (
     "The child runs in the background and its result arrives as a new message only after this turn ends. " +
     `Do not wait or poll for it${wait}: finish your remaining steps and end the turn. ` +
     "Put a model the user names in `model` exactly as written (`provider/model` or `provider/model#variant`) and " +
     "call at once; leave `model` out when the user names none. A wrong id fails with " +
-    '`Model "<provider>/<id>" is not available.` and starts nothing; only then look the id up inside ' +
-    `${execute} with \`await tools.opencode.models({ provider, query })\`. \`agent\` takes a subagent, such as ` +
+    '`Model "<provider>/<id>" is not available.` and starts nothing; only then ' +
+    `${lookup}. \`agent\` takes a subagent, such as ` +
     "OpenCode's built-in `general` or `explore`; a primary agent fails."
   )
 }
@@ -449,11 +458,18 @@ export const VIBE_IDENTITY =
  *
  * Two modes, two notes. `"vibe"` mode's tools are Vibe's, and the note says where to reach
  * OpenCode's, one description at a time. `"opencode"` mode keeps Vibe's own tools registered but
- * denied, so its note names the bridged tools that are the only ones a turn can use, maps each
- * Vibe builtin a model is likely to reach for to the bridged tool that replaces it, and says
- * the one thing a model cannot guess: a background result arrives as a message, never inside
- * the turn. The names are the exact ones the bridge advertises, because a deferred tool the
- * model does not already know is one it has no way to call.
+ * denied, so its note names the bridged tools that are the only ones a turn can use, says which
+ * call is refused and which one runs, maps each Vibe builtin a model is likely to reach for to the
+ * bridged tool that replaces it, and says the one thing a model cannot guess: a background result
+ * arrives as a message, never inside the turn. The names are the exact ones the bridge advertises,
+ * because a tool the model does not already know is one it has no way to call.
+ *
+ * The skill tail follows the same call form: the bridged `skill` is reached inside a
+ * `run_typescript` program like every other bridged tool, and it takes the catalogue's `<id>`, so
+ * the tail carries both the call and the argument. That form holds in both modes, because
+ * `model_access: 'programmatic'` belongs to the server rather than to the environment fence
+ * (`docs/upstream/acp-mcp-model-access.md`); observed live in `"opencode"` mode and in one
+ * `"vibe"`-mode session on 3.2.4.
  *
  * The prefix is derived from the server name, so a renamed bridge cannot leave the note
  * naming tools that do not exist.
@@ -466,14 +482,14 @@ export function bridgeNote(mode: ToolMode, tools: readonly string[], skill?: str
         "tool's description before its first call."
       : opencodeHead(prefix, tools)
   if (skill === undefined) return head
-  return `${head} Load a listed skill with ${prefix}.skill; read ${skill} before delegating, asking, or tracking todos.`
+  return `${head} Load a listed skill by awaiting \`tools.${prefix}.skill({ id: '${skill}' })\` in \`run_typescript\`; read ${skill} before delegating, asking, or tracking todos.`
 }
 
 /**
- * The bridged tool, and the Vibe builtins it replaces, in the order the note lists them. `shell`
- * covers all three of Vibe's command tools; `process.*` stays unmapped because no bridged tool
- * replaces it. Only an entry whose tool the request carried is named: a mapping to a tool this
- * session lacks is one more name the model cannot call.
+ * The bridged tool, and the Vibe builtins it replaces. `shell` covers all three of Vibe's command
+ * tools; `process.*` stays unmapped because no bridged tool replaces it. Only an entry whose tool
+ * the request carried is named: a mapping to a tool this session lacks is one more name the model
+ * cannot call.
  */
 const BUILTIN_EQUIVALENTS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["shell", ["bash", "git_bash", "powershell"]],
@@ -506,28 +522,66 @@ function listed(names: Iterable<string>, conjunction?: string): string {
 const DENIED_VIBE_TOOLS: readonly string[] = ["read_file", "write_file", "edit", "bash", "skill"]
 
 /**
- * `"opencode"` mode's paragraph: what the model's own tool list is worth, the bridged names and
- * how to call one, what each replaces, and the background rule. Live, a note that only named the
- * bridged tools was read as a description of a list the model did not have, so its first call went
- * to a Vibe builtin and was denied: the bridged tools are deferred, and a deferred tool is only
- * reachable by a call the model makes from what it is told here.
+ * `"opencode"` mode's paragraph: what the model's own tool list is worth, the call that is refused,
+ * the one form that runs, what each bridged tool replaces, the program's own budget, and the
+ * background rule. Live, in the 0.5.1 runs on 3.2.3 and 3.2.4 (2026-12-17), a note that named the
+ * bridged tools as top-level calls had every
+ * one of them refused — `unsupported top-level
+ * tool "mcp_opencode_host.skill"` — and what ran was a `run_typescript` program awaiting the tool on
+ * `tools`. The refusal is the runtime's, so the note spends its words on the form that gets past it.
+ * The budget is Vibe's `max_elapsed_ms=60_000` for the whole program, counted from the program's
+ * start and paused while an approval or hook waits: when it runs out, sleeps end early and the
+ * program stops before its next tool call: Core ends the program there and `run_typescript` returns
+ * `ProgramBudgetExceeded`, which no `catch` in the program sees.
+ * A call already running is not cut by it — its own timeout is the full budget again, counted from
+ * that call's start (`harness/runtime/capabilities/execution.py:133`) — so it still reaches the 45 s
+ * answer timed per bridged call (§4.6). The note sends a call that may run long into a program of
+ * its own.
  */
 function opencodeHead(prefix: string, tools: readonly string[]): string {
   const denied =
-    `Your tool list is Vibe's own — ${listed(DENIED_VIBE_TOOLS)} — and every call to one of them is denied; ` +
-    `${listed(OPENCODE_META_TOOLS, "and")} run, but they are not how you reach OpenCode's tools. ` +
+    `Your tool list is Vibe's own — ${listed(DENIED_VIBE_TOOLS)} — and every call to one of them is denied. ` +
     "Never call any of them."
   if (tools.length === 0) return `${denied} This request carried no OpenCode tools, so nothing is bridged for it.`
-  const offered = new Set(tools)
-  const map = BUILTIN_EQUIVALENTS.flatMap(([bridged, builtins]) =>
-    offered.has(bridged) ? [`\`${prefix}.${bridged}\` for ${listed(builtins, "or")}`] : [],
-  ).join(", ")
   return (
-    `${denied} OpenCode's tools are deferred: they are not in that list, and \`search_tool_functions\` cannot find ` +
-    `them. Call them directly, as tool calls named exactly ${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.` +
-    `${map.length === 0 ? "" : ` Use ${map}.`} ` +
+    `${denied} A call named \`${prefix}.<tool>\` is refused as an unsupported top-level tool; ` +
+    `OpenCode's tools run only inside \`run_typescript\`, as \`${callExample(prefix, tools)}\`. ` +
+    `\`search_tool_functions\` is not needed; the bridged tools are ` +
+    `${bridgedTools(prefix, tools)}. ` +
+    "A program has 60 s, and a call after that is not made: give a shell or subagent call that may " +
+    "run long a program of its own. " +
     "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
   )
+}
+
+/**
+ * Every bridged tool as the model must write it, with the Vibe builtin it replaces beside the ones
+ * that replace one. One list, because the note is read on every session and two lists of the same
+ * names cost twice: a mapping to a tool this session lacks is never written, since only a tool the
+ * request carried is named.
+ */
+function bridgedTools(prefix: string, tools: readonly string[]): string {
+  const replaces = new Map(BUILTIN_EQUIVALENTS.map(([bridged, builtins]) => [bridged, builtins] as const))
+  return tools
+    .map((tool) => {
+      const name = `\`tools.${prefix}.${tool}\``
+      const builtins = replaces.get(tool)
+      return builtins === undefined ? name : `${name} for ${listed(builtins, "or")}`
+    })
+    .join(", ")
+}
+
+/**
+ * The one literal call the note carries, in the envelope Vibe's own tool takes: a `run_typescript`
+ * program awaiting a bridged tool on `tools`. Written as a JSON payload so a reader can send it
+ * unchanged. The tool is one this session has — the bridged `read`, whose one argument is OpenCode's
+ * own, where the request carried it — and the generic form otherwise, because a named call on a tool
+ * the session lacks is a call the model cannot make.
+ */
+function callExample(prefix: string, tools: readonly string[]): string {
+  const call =
+    tools.includes("read") ? `tools.${prefix}.read({ path: 'AGENTS.md' })` : `tools.${prefix}.<tool>({ ... })`
+  return `{"code": ${JSON.stringify(`async function main() { return await ${call} }`)}}`
 }
 
 /**

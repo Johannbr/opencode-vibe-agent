@@ -118,15 +118,17 @@ describe("the shipped SKILL.md", () => {
     expect(loaded.skill.content).toContain("subagent")
   })
 
-  test("it looks a bridged tool up with `search_tool_functions` itself", () => {
+  test("it looks a bridged tool up with `search_tool_functions`, and calls it inside `run_typescript`", () => {
     const loaded = bundledSkill()
     if ("failure" in loaded) throw new Error(loaded.failure)
     // Live, a parent that knew the schemas load on demand still reached for the tool
-    // from inside the code tool, where it does not exist. Calling it directly is the
-    // fact this section exists for.
+    // from inside the code tool, where it does not exist. Calling it there is the fact
+    // this section exists for: a bare top-level `mcp_opencode_host.<tool>` is refused by
+    // the runtime, and the same program that loads a schema is where the call is made.
     expect(loaded.skill.content).toContain("search_tool_functions")
     expect(loaded.skill.content).toContain('functions: ["mcp_opencode_host.subagent"')
-    expect(loaded.skill.content).toContain("never inside `run_typescript`")
+    expect(loaded.skill.content).toContain("await tools.mcp_opencode_host.<tool>({ ... })")
+    expect(loaded.skill.content).not.toContain("never inside `run_typescript`")
   })
 
   test("the model-id lookup comes after the refusal that earns it", () => {

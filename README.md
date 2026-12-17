@@ -14,8 +14,8 @@ it, covered [below](#using-vibe-models-with-omo-slim-optional).
 
 Vibe keeps its own agent loop: model calls, `AGENTS.md` and project context, sessions, compaction and caching, plus its
 own tools, skills and MCP servers in `toolMode: "vibe"`. The default, `toolMode: "opencode"`, switches its own tools
-off, so every tool call is one of OpenCode's, bridged into Vibe's loop under `mcp_opencode_host.` — OpenCode's
-renderers, permission rules and background jobs apply to what the model does. `toolMode: "vibe"` is the previous
+off, so every tool call is one of OpenCode's, bridged into Vibe's loop under `mcp_opencode_host.` and reached from
+`run_typescript` — OpenCode's renderers, permission rules and background jobs apply to what the model does. `toolMode: "vibe"` is the previous
 arrangement, where Vibe's own shell, file, search and web tools do the work ([Tool modes](#tool-modes)). The plugin
 supplies the integration OpenCode cannot do itself: one `vibe-acp` child per OpenCode session, one persistent Vibe
 session inside it, the approval relay, and usage reported back. It writes no Vibe configuration file and generates no
@@ -205,7 +205,7 @@ placeholder model, and the `thought_level` reasoning-level lookup.
 
 | `toolMode` | What the model's tools are |
 | --- | --- |
-| `opencode` (default) | Every tool is one of OpenCode's, reached through `mcp_opencode_host.*`. Vibe's own tools, skills, connectors and the tools of its MCP servers are not available. |
+| `opencode` (default) | Every tool is one of OpenCode's, reached inside `run_typescript` as `tools.mcp_opencode_host.*`. Vibe's own tools, skills, connectors and the tools of its MCP servers are not available. |
 | `vibe` | Vibe's own tools do the work, plus the host tools it has no equivalent for: `glob`, `todowrite`, `question`, `skill`, `subagent` and whatever else the host passes — `list` too when the host offers a tool by that name, which OpenCode 2.5.1 does not. This is the arrangement 0.4.6 had, with `glob` bridged and every background result delivered as a wake. |
 
 Set it as the plugin option `toolMode`, or as `toolMode` in `vibe-agent.json`; the file wins, as it does for every key
@@ -241,10 +241,12 @@ this mode the bridge is the only route a tool has into the turn.
 What that leaves is a session whose tools are the ones OpenCode passed, and nothing else: your Vibe connectors and
 `~/.vibe/skills` are switched off, and what happens to a `~/.vibe/config.toml` server is in
 [Known limitations in 0.5.0](#known-limitations-in-050). The session's opening
-note names each one by its exact `mcp_opencode_host.<tool>` name — a deferred tool the model cannot name is a tool it
-cannot call. Every OpenCode tool is bridged, including the ones `vibe` mode withholds because Vibe has an equivalent, so
-`read`, `write`, `edit`, `grep`, `glob`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent`
-and `execute` are all OpenCode's own code, renderers and permission rules — plus `list` on a host that offers it.
+note names each one, and a bridged call is made inside `run_typescript`, as `await tools.mcp_opencode_host.<tool>(…)` in
+an `async function main()`: a top-level call named `mcp_opencode_host.<tool>` is refused with `unsupported top-level
+tool`, and `search_tool_functions` lists them all for a query that names the server. Every OpenCode tool is
+bridged, including the ones `vibe` mode withholds because Vibe has an equivalent, so `read`, `write`, `edit`, `grep`,
+`glob`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent` and `execute` are all OpenCode's
+own code, renderers and permission rules — plus `list` on a host that offers it.
 
 #### Long calls, asks and wakes
 
@@ -259,6 +261,13 @@ normally:
 > OpenCode is still running `<tool>` as call `host-N`: it is waiting for the user's approval or for the tool to finish.
 > Its result will arrive later as a message `<background-result kind="tool" id="host-N" …>`. Do not call `<tool>` again
 > for it; end your turn unless your remaining work does not depend on it.
+
+That answer is timed per call. The `run_typescript` program the call is awaited in has a 60 s budget of its own,
+counted from the program's start and paused while an approval or hook waits: when it runs out, sleeps end early and
+the program stops before its next tool call: the call is not made, and `run_typescript` returns
+`ProgramBudgetExceeded`. A call already running is not cut by it: each call made from a program gets the full budget
+again, counted from that call's start, so it still reaches its 45 s answer. A shell or subagent call that may run long
+belongs in a program of its own, which is what the note tells the model.
 
 The real result then arrives as a new turn carrying
 `<background-result kind="tool" id="host-N" state="completed" tool="<tool>">…</background-result>`, or one of the other
@@ -299,7 +308,8 @@ error and toast follow with a sentence saying the ask was refused.
 
 Vibe's discovery and programmatic routes are the exception and stay allowed, because they have no OpenCode equivalent
 and denying them would guard nothing: `search_tool_functions` and `run_typescript`, the latter including `self.sleep`
-and `self.wait` inside one program. They render as Vibe's own calls. That program's budget is Vibe's
+and `self.wait` inside one program. They render as Vibe's own calls, and `run_typescript` is also the only route to a
+bridged one ([Tool modes](#tool-modes)). That program's budget is Vibe's
 (`max_elapsed_ms=60_000`, [mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)).
 
 A native call is only detected when Vibe announces it — at its first sight, with the verdict at its terminal update —
@@ -1003,7 +1013,9 @@ session the host's history stands for.
 - **A delegated `subagent` child runs in the background.** Its later result reaches the session as a wake, delivered
   after Vibe ends its current turn.
 - **In `"opencode"` mode, each bridged call costs one OpenCode request, and a call with no result at 45 s becomes a
-  wake** ([Long calls, asks and wakes](#long-calls-asks-and-wakes)).
+  wake** ([Long calls, asks and wakes](#long-calls-asks-and-wakes)). That answer is timed per call; the
+  `run_typescript` program the call runs in has its own 60 s budget, and a call after that is not made: `run_typescript`
+  returns `ProgramBudgetExceeded`. A shell or subagent call that may run long belongs in a program of its own.
 - **In `"vibe"` mode, host MCP tools are capped at 60 s.** Vibe caps every tool call an ACP *client* provides, and this
   plugin declares its bridged tools that way; a call that outlasts the cap fails closed with an `isError` result and
   the step aborts. Servers in Vibe's own `config.toml` run natively and are not affected. Upstream:

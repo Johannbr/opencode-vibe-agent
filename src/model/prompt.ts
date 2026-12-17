@@ -35,12 +35,21 @@ const SKILLS_OPEN = "<available_skills>"
 /**
  * OpenCode's skill catalogue with its own `skill` tool pointed at the bridged loader
  * (ARCHITECTURE §4.6): in `"opencode"` mode the child has no `skill` tool of its own, and a
- * catalogue that names one the session cannot call is a skill the model never loads.
+ * catalogue that names one the session cannot call is a skill the model never loads. The loader is
+ * the bridge-qualified name as a program writes it, with the `id` the catalogue's entries carry, and
+ * the sentence inserted at `<available_skills>` gives the envelope the note gives, because a bare
+ * `mcp_opencode_host.skill` call is refused as an unsupported top-level tool. The rewrite keeps the
+ * noun the host's sentence puts there: "Use the skill tool to load a skill" names the thing, so the
+ * replacement ends in `call` and the sentence still parses. The argument is spelled out because
+ * every live session's first program called it as `skill({ name })` and was answered
+ * `invalid_arguments` — `Allowed fields: id`.
  */
 function skillCatalogue(text: string, tool: string): string {
-  const named = text.replaceAll(/\bskill tool\b/g, `${tool} tool`)
+  const call = `\`tools.${tool}({ id })\` call`
+  const loader = `\`tools.${tool}({ id: '<skill id>' })\``
+  const named = text.replaceAll(/\bskill tool\b/g, call)
   return named.includes(SKILLS_OPEN)
-    ? named.replace(SKILLS_OPEN, `${SKILLS_OPEN}\nLoad every listed skill with \`${tool}\`.`)
+    ? named.replace(SKILLS_OPEN, `${SKILLS_OPEN}\nLoad a listed skill by awaiting ${loader} in \`run_typescript\`.`)
     : named
 }
 
