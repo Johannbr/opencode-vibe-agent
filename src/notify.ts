@@ -46,14 +46,14 @@ export interface NoticeOptions {
   /**
    * The log line, when it has to say more than the surfaced sentence does — the event code a
    * report is grepped by, in front of the message a user reads. Absent is the message itself.
-   * `false` writes no line at all: a command's answer is what the surfaces show, and the
-   * failure it reports is a line discovery already wrote (§3.7, §3.11).
+   * `false` writes no line: the answer is what the surfaces show, and the failure it reports is a
+   * line discovery already wrote (§3.7, §3.11).
    */
   readonly line?: string | false
   /**
-   * Whether this call is its own notice even when an earlier one said the same words: a
-   * command's answer is about the run that just happened, so it reports every time (§3.7).
-   * Every other notice keeps the dedupe, which is what leaves one line per reason (§3.11).
+   * Whether this call is its own notice even when an earlier one said the same words, as a
+   * command's answer is (§3.7). Every other notice keeps the dedupe that leaves one line per
+   * reason (§3.11).
    */
   readonly again?: boolean
 }
@@ -84,9 +84,8 @@ export class Notifier {
   /**
    * Whether this notice was the first of its kind. A repeat is not written, not sunk and not
    * shown: the first one already said it, and §3.11 answers for exactly one line per reason.
-   * An answer is not a repeat of anything, so it is sunk and shown every time — and written
-   * unless the caller asked for no line, which is how a command's answer reaches the surfaces
-   * without writing a second line for a failure discovery already logged (§3.7).
+   * An answer is a repeat of nothing, so it is sunk and shown every time — and written unless the
+   * caller asked for no line (§3.7).
    *
    * This never throws. The surface and the sink belong to other parts of the host — a toast
    * raised from a disposed TUI, or an emit from an rpc that was torn down, must cost the log
@@ -120,10 +119,9 @@ export class Notifier {
   }
 
   /**
-   * A notice that is news every time it is raised. Its id carries the instant it was raised
-   * and a count, so the log keeps it and every surface shows it: the id a repeat is
-   * recognised by would otherwise drop it here, in the log and in the TUI alike. The count
-   * alone is not enough, because a surface's shown-set outlives this activation (§3.7).
+   * A notice that is news every time it is raised: its id carries the instant and a count, so the
+   * log keeps it and every surface shows it. The count alone is not enough, because a surface's
+   * shown-set outlives this activation (§3.7).
    */
   #answer(level: NoticeLevel, message: string): Notice {
     this.#answers += 1
