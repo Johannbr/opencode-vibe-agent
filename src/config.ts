@@ -527,9 +527,9 @@ function opencodeHead(prefix: string, tools: readonly string[]): string {
     "Never call any of them."
   if (tools.length === 0) return `${denied} This request carried no OpenCode tools, so nothing is bridged for it.`
   return (
-    `${denied} A top-level call named \`${prefix}.<tool>\` is refused as an unsupported top-level tool; ` +
-    `OpenCode's tools run only inside \`run_typescript\`, awaited on \`tools\` in an \`async function main()\`, as ` +
-    `\`${callExample(prefix, tools)}\`. \`search_tool_functions\` is not needed; the bridged tools are ` +
+    `${denied} A call named \`${prefix}.<tool>\` is refused as an unsupported top-level tool; ` +
+    `OpenCode's tools run only inside \`run_typescript\`, as \`${callExample(prefix, tools)}\`. ` +
+    `\`search_tool_functions\` is not needed; the bridged tools are ` +
     `${bridgedTools(prefix, tools)}. ` +
     "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
   )
