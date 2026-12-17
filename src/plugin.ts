@@ -808,10 +808,22 @@ export default Plugin.define({
       // starts no child for itself, and the wait is discovery's own. Activation, the
       // background tick, the command and a missing-model error all reach it through here.
       const refreshCatalogue = singleFlight(() =>
-        // A defect in the refresh is a catalogue that did not move, not a failed activation
-        // or a subscription that stops listening (§2.4): the flight answers an empty diff and
-        // the next trigger tries again.
-        Effect.runPromise(refresh.pipe(Effect.catchCause(() => Effect.succeed({ added: [], removed: [] })))),
+        // A defect in the refresh is not a failed activation and not a subscription that stops
+        // listening (§2.4), but it is still a failure, and the flight is the only place that
+        // can report it: nothing above it saw the cause. It reports itself as every other
+        // failing path in the refresh does — one line, and the answer a command gives — and the
+        // next trigger tries again. Silence would let the command answer "no change" for a
+        // catalogue that was never examined.
+        Effect.runPromise(
+          refresh.pipe(
+            Effect.catchCause((cause) => {
+              const line = discoveryFailureLog(Cause.squash(cause), discovery.signal.aborted)
+              if (line === undefined) return Effect.succeed({ added: [], removed: [] })
+              notifier.notify("error", line)
+              return Effect.succeed({ added: [], removed: [], failure: line })
+            }),
+          ),
+        ),
       )
       // Only a missing or stale cache is refreshed; a fresh one is served as is. The spare
       // starts after that fiber finishes rather than beside it: discovery boots a runtime of
