@@ -137,7 +137,8 @@ export async function discover(input: DiscoverInput): Promise<Discovery> {
 
 /** The one warning a caller logs, or none: a clean discovery reports nothing. */
 function withWarning(found: Discovery, warning: string | undefined): Discovery {
-  return warning === undefined ? found : { ...found, warning }
+  const all = oneLine(found.warning, warning)
+  return all === undefined ? found : { ...found, warning: all }
 }
 
 /** Two facts about the scratch area, as the single line the host logs. */
@@ -187,14 +188,26 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
   }
   input.signal?.addEventListener("abort", onAbort, { once: true })
   let failure: unknown
+  let found: Discovery | undefined
+  let restore: string | undefined
+  // Vibe persists every model a config write names into the user's own configuration
+  // (`vibe/acp/agent.py:1594-1602`, upstream mistral-vibe#1704), so a model made current
+  // to read its levels is the user's setting changed, not this plugin's. This is what the
+  // session must be put back on before the child goes, and it is armed as the switch
+  // happens so a later step that throws cannot leave the session on the wrong model.
+  let restoreTo: { readonly sessionId: string; readonly model: string } | undefined
   try {
     if (input.signal?.aborted) throw new DiscoveryRefused("vibe-agent: discovery was stopped")
     const capabilities = await client.initialize()
     const opened = await client.newSession(cwd)
     let options = opened.configOptions ?? []
     let models = selectValues(options, "model")
-    // The first advertisement can predate the remote catalog; one write loads it.
-    const loaded = models.length === 0 ? undefined : await client.setConfigOption(opened.sessionId, "model", models[0]!)
+    const original = currentModel(options)
+    // The first advertisement can predate the remote catalog; one write loads it. Because
+    // that write is durable, it repeats the model the session is already on: the remote
+    // catalogue is fetched all the same, and the user's pick is not discovery's to change.
+    const load = original ?? models[0]
+    const loaded = load === undefined ? undefined : await client.setConfigOption(opened.sessionId, "model", load)
     if (loaded) {
       options = loaded.configOptions ?? options
       const refreshed = selectValues(options, "model")
@@ -210,6 +223,7 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
       if (levels === undefined && id !== currentModel(current)) {
         const response = await client.setConfigOption(opened.sessionId, "model", id)
         current = response.configOptions ?? current
+        if (original !== undefined) restoreTo ??= { sessionId: opened.sessionId, model: original }
       }
       const name = optionValueName(current, "model", id) ?? id
       const context = input.limits?.context(id)
@@ -225,17 +239,27 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
       if (vision !== undefined) entry.vision = vision
       catalog.push(entry)
     }
-    // The catalogue leaves only through the close below: a `throw` in the `finally`
-    // overrides this return, so an unproven teardown can never hand one back.
-    return { models: catalog, image: capabilities.image }
+    // The catalogue leaves only through the close below: a `throw` in the `finally` ends
+    // this call, so an unproven teardown can never hand one back.
+    found = { models: catalog, image: capabilities.image }
   } catch (error) {
     failure = error
-    throw error
   } finally {
     input.signal?.removeEventListener("abort", onAbort)
+    if (restoreTo !== undefined) {
+      try {
+        await client.setConfigOption(restoreTo.sessionId, "model", restoreTo.model)
+      } catch (error) {
+        // The catalogue was established before this: a runtime that refuses to be put
+        // back costs one line for the caller, never the catalogue (§2.4).
+        restore = `vibe-agent: the discovery session could not be returned to ${restoreTo.model} (${message(error)}).`
+      }
+    }
     const cleanup = await closed(client, input.containment ?? "job")
     if (cleanup !== undefined) throw withCleanup(failure, cleanup)
   }
+  if (failure !== undefined) throw failure
+  return withWarning(found ?? { models: [], image: false }, restore)
 }
 
 function option(options: readonly ConfigOption[], id: string): ConfigOption | undefined {

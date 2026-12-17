@@ -35,9 +35,16 @@ function log(stateDir: string): Array<Record<string, unknown>> {
     .map((line) => JSON.parse(line) as Record<string, unknown>)
 }
 
+/** The value of every `model` write the fake received, in the order they arrived. */
+function modelValues(stateDir: string): string[] {
+  return log(stateDir).flatMap((entry) =>
+    entry.ev === "config" && entry.configId === "model" && typeof entry.value === "string" ? [entry.value] : [],
+  )
+}
+
 /** How many `model` writes the fake received: the catalogue load, and any model switched to. */
 function modelWrites(stateDir: string): number {
-  return log(stateDir).filter((entry) => entry.ev === "config" && entry.configId === "model").length
+  return modelValues(stateDir).length
 }
 
 /**
@@ -72,7 +79,7 @@ describe("A2 discovery", () => {
   // there is the fallback: make the model current and read the selector back.
   const levelSources = [
     ["the model's own catalogue entry", { levelMeta: true }, 1],
-    ["switching to that model", {}, 2],
+    ["switching to that model", {}, 3],
   ] as const
   for (const [description, script, writes] of levelSources) {
     test(`levels come from ${description}`, async () => {
@@ -83,10 +90,54 @@ describe("A2 discovery", () => {
         ["low", "high", "max"],
       ])
       // The one write every discovery makes loads the remote catalogue; a model write
-      // beyond it is a switch, and only an entry without levels needs one.
+      // beyond it is a switch, and only an entry without levels needs one. A switch is
+      // followed by the write that puts the session back on the model it opened with.
       expect(modelWrites(f.stateDir)).toBe(writes)
     })
   }
+
+  // Vibe writes whatever model a `set_config_option` names into the user's own
+  // configuration (`vibe/acp/agent.py:1594-1602`), so the write that loads the remote
+  // catalogue repeats the model the session is already on: that pick is the user's, and
+  // the catalogue arrives either way (live, 3.2.3 and 3.2.4).
+  test("the catalogue-loading write repeats the model the session is already on", async () => {
+    // The shared configuration's pick is the second model, so a write of the first value
+    // in the list would be a switch the user never asked for.
+    const f = fixture({ models: MODELS, activeModel: MODELS[1]!.id })
+    const { models: catalog } = await discover({ binary: process.execPath, args: f.args, env: process.env })
+    const advertised = log(f.stateDir).find((entry) => entry.ev === "recv" && entry.method === "session/new")?.model
+    expect(advertised).toBe(MODELS[1]!.id)
+    // The write repeats exactly what session/new answered, so it changes nothing.
+    expect(modelValues(f.stateDir)[0]).toBe(MODELS[1]!.id)
+    // The no-op write still loads the catalogue, so both models are reported.
+    expect(catalog.map((model) => model.id)).toEqual(MODELS.map((model) => model.id))
+  })
+
+  // A model made current for its levels is the same durable write, and the catalogue is
+  // only complete after that round trip: the session is put back on the model it opened
+  // with before the child goes, so discovery costs the user no pick of their own.
+  test("a model discovery made current is put back, and a refusal costs no catalogue", async () => {
+    // No entry carries levels of its own, so every model that is not current is switched
+    // to, and the last write of the run is the one that returns the session to its model.
+    const restored = fixture({ models: MODELS })
+    const first = await discover({ binary: process.execPath, args: restored.args, env: process.env })
+    expect(first.models.map((model) => model.thinking)).toEqual([
+      ["none", "low", "high", "max"],
+      ["low", "high", "max"],
+    ])
+    expect(modelValues(restored.stateDir).at(-1)).toBe(MODELS[0]!.id)
+    // The load, the switch and the restore: nothing is written twice.
+    expect(modelWrites(restored.stateDir)).toBe(3)
+    expect(first.warning).toBeUndefined()
+
+    // The same run with the runtime refusing that third write: the catalogue is still
+    // served, and the refusal is one line for the caller to log.
+    const refused = fixture({ models: MODELS, refuseConfig: { configId: "model", value: MODELS[0]!.id, after: 1 } })
+    const second = await discover({ binary: process.execPath, args: refused.args, env: process.env })
+    expect(second.models.length).toBe(MODELS.length)
+    expect(second.warning).toContain("could not be returned to")
+    expect(second.warning).not.toContain("\n")
+  })
 
   // `_meta` is another process's input, so an entry that carries something other than
   // levels costs those levels only: the names it does hold are kept, and nothing is thrown.

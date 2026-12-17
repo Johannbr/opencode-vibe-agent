@@ -630,8 +630,12 @@ there prices a turn from one internal call while a Vibe turn makes many (§3.6).
 ones Vibe reports, with `Default` meaning no variant. A model's levels are read from its own catalogue entry: in Vibe
 3.2.0 the `model` option's values each carry `_meta.thinking_levels`, so a client can show a model's levels before
 switching to it (`vibe/acp/utils.py:190-208`). A discovery therefore writes the model option once, to load the remote
-catalogue. A runtime that names no levels on the entry is still made current and its selector read back: no write for
-the model the session is already on, and one round trip for each other model that advertises none. `CATALOG_VERSION` is bumped whenever the shape changes, so a cache
+catalogue, and the value it writes is the model the session is already on: Vibe persists every model a write names
+(`vibe/acp/agent.py:1594-1602`), so naming any other one would change the user's own configuration. A runtime that names
+no levels on the entry is still made current and its selector read back: no switch for the model the session is already
+on, and one round trip for each other model that advertises none, then one more that returns the session to the model it
+opened with. A restore the runtime refuses costs that round trip and one line in the same warning the caller logs, never
+the catalogue. `CATALOG_VERSION` is bumped whenever the shape changes, so a cache
 written without limits is discarded instead of served. The refresh publishes no provider when it fails, and its own catch
 is silent, so each way it can end without a published catalogue reports itself in exactly one line. A failure reports
 `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot
