@@ -129,18 +129,23 @@ module.exports = plugin.defineWindow((ctx) => {
     const key = servers.Current()
     if (key === null || key === undefined || key === replayedFor) return
     replayedFor = key
+    /**
+     * The registration this build expected may be absent, or the server may be restarting: the
+     * stream stays, and the next notice or server change asks again. The answer is what is
+     * forgotten, and only while it is still this server's, so a rejection or a `404` for the
+     * server the window has since left does not ask the one it works with now a second time.
+     */
+    const forget = () => {
+      if (replayedFor === key) replayedFor = undefined
+    }
     server.RpcAsync(PLUGIN_ID, "pending").then(
       (answer) => {
-        if (!isObject(answer) || answer.ok !== true || !isObject(answer.json)) return
-        const notices = answer.json.notices
-        if (!Array.isArray(notices)) return
+        const notices =
+          isObject(answer) && answer.ok === true && isObject(answer.json) ? answer.json.notices : undefined
+        if (!Array.isArray(notices)) return forget()
         for (const notice of notices) present(notice)
       },
-      () => {
-        // The registration this build expected may be absent, or the server may be restarting:
-        // the stream stays, and the next notice or server change asks again.
-        replayedFor = undefined
-      },
+      forget,
     )
   }
 

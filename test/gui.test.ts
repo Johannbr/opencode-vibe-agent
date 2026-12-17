@@ -366,6 +366,34 @@ describe("what the window shows", () => {
     expect(rig.toasts).toHaveLength(1)
     rig.close()
   })
+
+  test("an answer without the log is not a replay: the next touch asks again and shows the log once", async () => {
+    // A window can load before the server half registers `pending`, and the host answers a missing
+    // method with a `404` rather than a rejection. A window that kept that server as replayed
+    // would never show its log, so an unusable answer has to be forgotten like a rejection.
+    const rig = window({
+      pending: async (call) =>
+        call === 1
+          ? { ok: false, status: 404, text: "" }
+          : { ok: true, status: 200, json: { notices: [notice()] }, text: "" },
+    })
+    await settled()
+    expect(rig.toasts).toEqual([])
+
+    // The stream's own notice arrives on the touch that asks again, before that answer lands.
+    rig.deliver(notice({ id: "error-2", message: "discovery.failed stopped" }))
+    await settled()
+
+    expect(rig.server.called).toEqual([
+      [PLUGIN_ID, "pending"],
+      [PLUGIN_ID, "pending"],
+    ])
+    expect(rig.toasts).toEqual([
+      { title: "Vibe Agent", description: "discovery.failed stopped", variant: "error", duration: 20 },
+      { title: "Vibe Agent", description: "runtime.placeholder no runtime was found", variant: "error", duration: 20 },
+    ])
+    rig.close()
+  })
 })
 
 describe("a change of server", () => {
