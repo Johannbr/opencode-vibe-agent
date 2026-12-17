@@ -2106,8 +2106,9 @@ export class Sessions {
    * What a new session's system block opens with: the identity paragraph every seed
    * carries, then the bridge note while the bridge is on (§4.6). With no bridge there is
    * nothing to reach, so naming those tools would name tools the session does not have.
-   * `"opencode"` mode's note names the set advertised right now, because a tool the model
-   * has to discover first is a tool it has no way to call.
+   * `"opencode"` mode's note names the set advertised right now, with the call form, because a name
+   * the model does not already hold is one it would look up or guess, and a guess at the top level
+   * is refused.
    */
   private seedNote(sessionID: string): string {
     if (this.bridge === undefined) return VIBE_IDENTITY
