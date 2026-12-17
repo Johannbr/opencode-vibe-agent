@@ -61,8 +61,8 @@ All notable changes to this project are documented here. The format follows
   wherever the host's own prose sits, so a reworded catalogue is still pointed at the bridged `skill` loader, and a
   2.6.0 MCP entry's `<server>:<skill>` name — the server's `/` escaped as `%2F` — comes back byte for byte. The
   replacement ends in `call`, which keeps the host's sentence grammatical.
-- **An interrupted turn's follow-up through `opencode run` proceeds.** 0.5.0 recorded a 2.4.2 CLI that posted nothing
-  after one and waited; on 2.6.0 the follow-up proceeds and `session/load`s the session.
+- **`opencode run`'s follow-up after an interrupted turn proceeds on OpenCode 2.6.0.** A 2.4.2 CLI posted nothing
+  after one and waited; on 2.6.0 the follow-up proceeds and `session/load`s the session, so that limitation is gone.
 - **Known limitations are grouped by who can lift them.** *Waiting on Vibe*, *Waiting on OpenCode* and *By design or in
   this plugin* separate what an upstream release fixes from what this package decides and what your own configuration
   settles, so a limit is looked up by who owns it.
