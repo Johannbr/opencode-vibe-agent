@@ -347,6 +347,9 @@ describe("the catalogue a cold activation discovers", () => {
     expect(rig.published[0]).toEqual([])
     // The second is the refresh's reload: the one the provider serves from then on.
     expect(rig.published.at(-1)).toEqual(DISCOVERED.map((model) => model.id))
+    // A fixture this case made is this case's to remove: the run root's janitor
+    // (`test/lib/temp-root.ts`) would keep it until the whole run ends.
+    rmSync(fixture.stateDir, { recursive: true, force: true })
   })
 })
 
