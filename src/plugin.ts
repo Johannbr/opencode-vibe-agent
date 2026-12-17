@@ -35,6 +35,7 @@ import {
   PROVIDER_PACKAGE,
   ROUTE_HEADER,
   STORAGE_CATALOG,
+  REFRESH_COMMAND,
   VIBE_COMMANDS,
   VIBE_NOT_INSTALLED,
   VIBE_OUTDATED,
@@ -85,6 +86,7 @@ import {
   CostChannel,
   NoticeChannel,
   runtimePlaceholder,
+  type NoticeLevel,
 } from "./notices.ts"
 import { Notifier } from "./notify.ts"
 import {
@@ -488,13 +490,25 @@ export default Plugin.define({
         })
       })
 
-      // Vibe's commands, listed as `/vibe-<name>` beside OpenCode's own (README).
-      yield* registerCommands(ctx.command, {
-        // SAFETY: the command submits the session id it was invoked with, unchanged; the
-        // host brands that id itself, and nothing here invents one.
-        prompt: (input) =>
-          ctx.session.prompt(input as unknown as Parameters<typeof ctx.session.prompt>[0]).pipe(Effect.asVoid),
-      })
+      // Vibe's commands, listed as `/vibe-<name>` beside OpenCode's own (README), and the
+      // plugin's own refresh command: nothing is submitted for it, so it answers whichever
+      // model the session is on — which is the case it exists for (§3.7).
+      yield* registerCommands(
+        ctx.command,
+        {
+          // SAFETY: the command submits the session id it was invoked with, unchanged; the
+          // host brands that id itself, and nothing here invents one.
+          prompt: (input) =>
+            ctx.session.prompt(input as unknown as Parameters<typeof ctx.session.prompt>[0]).pipe(Effect.asVoid),
+        },
+        // Both members reach the refresh declared below: the command runs long after this
+        // activation body has finished, and a user who runs it before then has no command.
+        {
+          run: () => refreshCatalogue(),
+          raise: (notice) =>
+            notifier.notify(notice.level, notice.message, notice.line === undefined ? {} : { line: notice.line }),
+        },
+      )
 
       yield* ctx.aisdk.hook(
         "sdk",
@@ -1292,6 +1306,41 @@ export function catalogueDiff(before: readonly CatalogModel[], after: readonly C
   return { added, removed }
 }
 
+/** One line for a surface, and the log code in front of it when it is prose (§3.11). */
+export interface CommandNotice {
+  readonly level: NoticeLevel
+  readonly message: string
+  readonly line?: string
+}
+
+/**
+ * What a refresh reports, at the level it reports it (ARCHITECTURE §3.7, §3.11).
+ *
+ * A failure keeps the sentence the refresh already raised, unchanged: that is the line the
+ * host's log holds, so the command's answer is the same notice rather than a second wording
+ * of one problem (§3.11 drops the repeat).
+ *
+ * shortcut: the surfaced set is warnings and errors, so a successful refresh is raised as a
+ * warning; the toast is what a user who just ran the command is waiting for. Upgrade when the
+ * notice contract carries a surfaced result of its own, which is a change to §3.10 and §3.11.
+ */
+export function catalogueNotice(diff: CatalogueDiff): CommandNotice {
+  if (diff.failure !== undefined) return { level: "error", message: diff.failure }
+  const moved: string[] = []
+  if (diff.added.length > 0) moved.push(`models added: ${diff.added.join(", ")}`)
+  if (diff.removed.length > 0) moved.push(`models removed: ${diff.removed.join(", ")}`)
+  const message = moved.length === 0 ? "no change" : moved.join("; ")
+  return { level: "warning", message, line: `catalog.refresh ${message}` }
+}
+
+/** What the catalogue command does for the plugin: run the refresh, then say what it found. */
+export interface CommandRefresh {
+  /** Runs a discovery now, joining the one already in flight (§3.7). */
+  run(): Promise<CatalogueDiff>
+  /** Raises the command's one line through the sender every notice goes through (§3.11). */
+  raise(notice: CommandNotice): void
+}
+
 /**
  * Vibe's own slash commands, as the commands OpenCode lists (README "Vibe commands"):
  * each is registered as `vibe-<name>` and submits `/<name> <args>` into the session it
@@ -1308,9 +1357,22 @@ export function catalogueDiff(before: readonly CatalogModel[], after: readonly C
 export function registerCommands(
   domain: CommandDomain,
   session: CommandSubmitter,
+  refresh?: CommandRefresh,
 ): Effect.Effect<void, never, Scope.Scope> {
   return domain
     .transform((draft) => {
+      // The plugin's own command: nothing is submitted, so it answers whichever model the
+      // session is on — the one a request just failed for included (§3.7).
+      if (refresh !== undefined) {
+        draft.add({
+          name: REFRESH_COMMAND.name,
+          description: REFRESH_COMMAND.description,
+          execute: () =>
+            Effect.promise(async () => {
+              refresh.raise(catalogueNotice(await refresh.run()))
+            }),
+        })
+      }
       for (const command of VIBE_COMMANDS) {
         draft.add({
           name: `vibe-${command.name}`,

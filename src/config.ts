@@ -122,6 +122,18 @@ export const VIBE_COMMANDS: ReadonlyArray<{ name: string; description: string }>
 ]
 
 /**
+ * The plugin's own command, beside Vibe's (README "Vibe commands").
+ *
+ * It is not one of `VIBE_COMMANDS`: nothing is submitted to Vibe, so it works whichever
+ * model a session is on — the model a request just failed for included. It runs the same
+ * refresh activation runs and answers with what changed (§3.7).
+ */
+export const REFRESH_COMMAND = {
+  name: "vibe-refresh-models",
+  description: "Discover the installed Vibe runtime's models again, and say what changed",
+}
+
+/**
  * What a registered command submits: `/<name>`, then the arguments typed after it when
  * there are any. Vibe reads a command out of a prompt only when the prompt opens with
  * `/name`, arguments following

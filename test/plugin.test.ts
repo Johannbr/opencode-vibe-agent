@@ -51,8 +51,11 @@ import {
   hostToolsNarrowing,
   type CommandDomain,
   type CommandEntry,
+  type CommandNotice,
+  type CommandRefresh,
   type CommandSubmission,
   type CommandSubmitter,
+  type CatalogueDiff,
   type ModelRequestEvent,
   type ProviderCatalog,
 } from "../src/plugin.ts"
@@ -875,6 +878,61 @@ describe("the Vibe commands", () => {
       mcp.execute({ sessionID: "session-1", prompt: { text: "  login flow " }, delivery: "steer" }),
     )
     expect(submitted).toEqual([{ sessionID: "session-1", text: "/mcp login flow", delivery: "steer" }])
+  })
+})
+
+describe("the catalogue command", () => {
+  /** A refresh the plugin would hand the command, and what the command raised with it. */
+  interface RecordedRefresh {
+    readonly refresh: CommandRefresh
+    readonly raised: CommandNotice[]
+  }
+
+  function recordingRefresh(diff: CatalogueDiff): RecordedRefresh {
+    const raised: CommandNotice[] = []
+    return { raised, refresh: { run: async () => diff, raise: (notice) => raised.push(notice) } }
+  }
+
+  test("it refreshes without submitting a prompt, and answers with one line", async () => {
+    // The model a session is on is exactly the one that can be missing, so a command that
+    // submitted anything would fail the same way the request did. The answer is the diff.
+    const { domain, added } = recordingCommands()
+    const { submitter, submitted } = recordingPrompt()
+    const { refresh, raised } = recordingRefresh({ added: ["deepseek-v4-1-flash-1017"], removed: ["zai-glm-5-3-flash"] })
+    await Effect.runPromise(Effect.scoped(registerCommands(domain, submitter, refresh)))
+    const entry = added.find((command) => command.name === "vibe-refresh-models")
+    if (entry === undefined) throw new Error("vibe-refresh-models was not registered")
+    await Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "   " }, delivery: "steer" }))
+    expect(submitted).toEqual([])
+    expect(raised).toEqual([
+      {
+        level: "warning",
+        message: "models added: deepseek-v4-1-flash-1017; models removed: zai-glm-5-3-flash",
+        line: "catalog.refresh models added: deepseek-v4-1-flash-1017; models removed: zai-glm-5-3-flash",
+      },
+    ])
+  })
+
+  test("a refresh that found nothing new says so, and one that failed reports the failure", async () => {
+    // Table-driven, because both answers come from the same line: "no change" is what a
+    // user reads when the list is current, and the failure is the sentence the refresh
+    // already raised — the same one, so §3.11's dedupe keeps it to a single line.
+    for (const [description, diff, expected] of [
+      ["nothing moved", { added: [], removed: [] }, { level: "warning", message: "no change", line: "catalog.refresh no change" }],
+      [
+        "discovery failed",
+        { added: [], removed: [], failure: "discovery.failed stopped" },
+        { level: "error", message: "discovery.failed stopped" },
+      ],
+    ] as const) {
+      const { domain, added } = recordingCommands()
+      const { refresh, raised } = recordingRefresh(diff)
+      await Effect.runPromise(Effect.scoped(registerCommands(domain, { prompt: () => Effect.void }, refresh)))
+      const entry = added.find((command) => command.name === "vibe-refresh-models")
+      if (entry === undefined) throw new Error("vibe-refresh-models was not registered")
+      await Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "" }, delivery: "steer" }))
+      expect(raised, description).toEqual([expected])
+    }
   })
 })
 
