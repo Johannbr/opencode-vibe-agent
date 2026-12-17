@@ -48,8 +48,6 @@ All notable changes to this project are documented here. The format follows
   pins to 2.6.0, and the 2.4.2 floor stays: nothing the plugin imports is new in 2.6.0, it calls no host
   `tools.shell()`, and it reads no return value from a command's `execute`, so 2.6.0 shortening the shell result and
   returning `void` there never reaches it.
-- **A model your plan leaves out is absent from the list.** Vibe's own model option already leaves those entries out on
-  3.2.3 and 3.2.4, so discovery never publishes one and this plugin has no name to drop.
 - **The desktop notices are a Psychoscript plugin, the format OpenCode 2.6.0 reads.** `exports["./gui-experimental"]`
   points at `src/gui-experimental/plugin.toml` and the window half it names, `init.js`, and the legacy CommonJS bundle
   is gone; a warning or an error still shows once per id as a toast, with the system notification the host raises while
