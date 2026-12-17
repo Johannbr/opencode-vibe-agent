@@ -183,8 +183,10 @@ export function isToolMode(value: unknown): value is ToolMode | undefined {
  * programmatic routes, which have no OpenCode equivalent, so denying them would guard nothing
  * (the spike in `docs/spikes/0.5.0-native-mode.md`, Q1). A bridged tool is reached from inside a
  * `run_typescript` program, by its `mcp_opencode_host.<tool>` name on `tools`, and never as a
- * top-level call, which the 0.5.1 live runs on 3.2.3 and 3.2.4 refused (2026-12-17); the 0.5.0
- * spike's own `q5-program` made that call and it ran (Q3), so the note writes the program out.
+ * top-level call, which the 0.5.1 live runs on 3.2.3 and 3.2.4 refused (2026-12-17). The 0.5.0
+ * spike's `q5-program` looked otherwise only because ACP announced the call nested inside its
+ * program under the inner tool's name, and no run has shown a top-level call that ran (Q3), so the
+ * note writes the program out.
  * The names are the exact `_meta.tool_name` values of a `tool_call`, a denial or a success alike,
  * so anything else under that key is a tool this mode switched off. `self.sleep` and `self.wait`
  * are absent on purpose: they only exist inside a `run_typescript` program, and Vibe never

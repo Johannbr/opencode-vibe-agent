@@ -1230,7 +1230,9 @@ rejected inside the plugin, without a
 `ctx.permission.assert` and without reaching the user, and the turn stops the same way with `strayAsked`. The runtime tools are exempt by name: `OPENCODE_META_TOOLS` holds `search_tool_functions` and
 `run_typescript`, because they have no OpenCode equivalent, so denying them would guard nothing; a bridged tool is
 reached from inside `run_typescript`, on `tools`, and not by a top-level call, which 3.2.3 and 3.2.4 refused in every
-fresh session of the 0.5.1 live runs (2026-12-17); the 0.5.0 spike's own `q5-program` made that call and it ran (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
+fresh session of the 0.5.1 live runs (2026-12-17). The 0.5.0 spike's `q5-program` is not the counter-example it once
+read as: its prompt asked for `run_typescript`, and ACP announced only the call nested inside that program, under the
+inner tool's name (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
 Vibe never announces one as a call of its own. They render as Vibe's own calls, and a program's budget is Vibe's
 `max_elapsed_ms=60_000` ([mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)). Nothing detects a
 native name before the call: `session/new` reports no tool list (Q9), so §6 records what that costs.
