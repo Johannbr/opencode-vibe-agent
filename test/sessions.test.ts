@@ -1907,17 +1907,14 @@ describe("A7 foreign provider history", () => {
     ])
   }
 
-  /** The tool round another provider worked, as the request prompt carries it. */
-  function promptRound(id: string, text = "The number is 4729."): PromptMessage {
-    return {
-      role: "assistant",
-      id,
-      content: [
-        { type: "text", text },
-        { type: "tool-call", toolCallId: "call-1", toolName: "read_file", input: { filePath: "a.txt" } },
-        { type: "tool-result", toolCallId: "call-1", toolName: "read_file", output: { type: "text", value: "file contents" } },
-      ],
-    }
+  /** The tool round another provider worked, as the request prompt carries it, with the id a host may stamp. */
+  function promptRound(id?: string, text = "The number is 4729."): PromptMessage {
+    const content: PromptMessage["content"] = [
+      { type: "text", text },
+      { type: "tool-call", toolCallId: "call-1", toolName: "read_file", input: { filePath: "a.txt" } },
+      { type: "tool-result", toolCallId: "call-1", toolName: "read_file", output: { type: "text", value: "file contents" } },
+    ]
+    return id === undefined ? { role: "assistant", content } : { role: "assistant", id, content }
   }
 
   /** The second turn another provider answered, rendered as the delta carries it. */
@@ -2198,22 +2195,19 @@ describe("A7 foreign provider history", () => {
 
   test("a seed records the foreign turns the request carries past the stored history", async () => {
     // The live shape: another provider answered each step, so the stored history ends on its
-    // answers and the request's last user message is one the host has not stored yet. The
-    // seed renders those answers, so it carried them; recording them is what stops the next
-    // request sending the same turns again.
+    // answers, the request's last user message is one the host has not stored yet, and no
+    // message carries a stored id. The seed renders those answers, so it carried them;
+    // recording them is what stops the next request sending the same turns again.
     const history: HistoryMessage[] = [storedUser("u1", "one")]
     const h = harness(
       { turns: [[{ text: "first" }], [{ text: "second" }]] },
       { history: async () => history },
     )
-    history.push(
-      storedRound("a1"),
-      storedAssistant("a2", spoken("forty-seven")),
-    )
+    history.push(storedRound("a1"), storedAssistant("a2", spoken("forty-seven")))
     const first = request([
       ...userPrompt("one"),
-      promptRound("a1"),
-      { role: "assistant", id: "a2", content: spoken("forty-seven") },
+      promptRound(),
+      { role: "assistant", content: spoken("forty-seven") },
       ...userPrompt("two"),
     ])
     await driveTurn(h.sessions, { prompt: first })
