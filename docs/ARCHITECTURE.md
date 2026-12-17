@@ -1026,7 +1026,8 @@ the user names is passed as written and called at once, with `tools.opencode.mod
 that refusal earns. That last route is the only way in: OpenCode publishes `models` as a CodeMode tool (`options: {
 namespace: "opencode", codemode: true }`, `tool/plugin/opencode.ts:234-238`), so it never travels as a tool of its own,
 and a guessed id earns the host's own `Model "<provider>/<id>" is not available.` (`tool/plugin/subagent.ts:88`).
-`"opencode"` mode names that call `mcp_opencode_host.execute`, the only `execute` the session has.
+`"opencode"` mode names that call as `tools.mcp_opencode_host.execute(...)` inside a `run_typescript` program, the only
+`execute` the session has.
 Every session's first prompt opens its `<opencode-system>` block with the plugin's own note, bridge on or off, and the
 note opens with where the model runs: Mistral Vibe inside OpenCode, where the user reads the replies and answers the
 approval asks, and where titles, compaction and slash commands are OpenCode's. Vibe's terminal shortcuts do not apply
@@ -1044,21 +1045,25 @@ With the bridge on, the note then says that the tools and skills the block names
 model first reads a skill id, so a note that arrives only in a tool description arrives after the model has already
 decided the skill does not exist. What the note can say follows the mode (`bridgeNote`). `"vibe"` mode's note names the
 bridge by its prefix and says to read a bridged tool's description before its first call, since a tool Vibe also has
-natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried by its exact
-`mcp_opencode_host.<tool>` name — or says that request carried none — says those tools are deferred, that
-`search_tool_functions` cannot find them — the search calls made under this mode's fence returned none, each
-`mode: "details"` with no query — and that the way in is a call named exactly that, names the Vibe tools left in the
-model's own list — the five builtins a call to which is denied, and the two meta tools, which run and are not the way
-in — and maps each Vibe builtin the request offers a replacement for to that bridged tool, so a model that would reach
-for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools
-was read as a description of a list the model did not have: the first call went to a Vibe builtin and came back
-`tool_denied`. The five are what Vibe 3.2.x still lists to the model whatever the six `OPENCODE_TOOL_ENV` levers say
-(Q1, Q8, [mistral-vibe#1552](https://github.com/mistralai/mistral-vibe/issues/1552)), and the levers deny them per
-call; a release that renames or adds a builtin needs that list updated. It adds the
-one thing a model cannot guess:
-a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
+natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried as
+`tools.mcp_opencode_host.<tool>` — or says that request carried none — names the five builtins a call to which is
+denied, and says what the model's own list cannot tell it: a top-level call named `mcp_opencode_host.<tool>` is refused,
+so the call is made inside `run_typescript`, awaiting the tool on `tools` in an `async function main()`, and the note
+carries one literal example of that envelope. It writes the Vibe builtin beside the bridged tool that replaces it, so a
+model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools was read as a description of a list the model did not have: the
+first call went to a Vibe builtin and came back `tool_denied`. A note that named them as top-level calls did worse: every
+call was refused by Vibe's own dispatcher with `unsupported top-level tool "mcp_opencode_host.<tool>"` (`error.code:
+"invalid_tool_call"`), in every fresh session on 3.2.3 and 3.2.4, and the calls that ran were `run_typescript` programs
+awaiting the tool on `tools`. `search_tool_functions` does list them — a query that names the server returns all twelve
+— while a query like `read file` ranks Vibe's own `file_system.*` above the bridged ones, which is why the note spends
+no step on a lookup: the names are already in it. The five builtins are what Vibe 3.2.x still lists to the model whatever
+the six `OPENCODE_TOOL_ENV` levers say (Q1, Q8,
+[mistral-vibe#1552](https://github.com/mistralai/mistral-vibe/issues/1552)), and the levers deny them per call; a
+release that renames or adds a builtin needs that list updated. It adds the one thing a model cannot guess: a background
+result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
-child does not have; the seed and every re-send of the block name it the same way (§3.2). The rewrite matches OpenCode
+child does not have, and gives the call form for it — awaiting `tools.mcp_opencode_host.skill` in `run_typescript` — as
+the note does; the seed and every re-send of the block name it the same way (§3.2). The rewrite matches OpenCode
 2.5.1's exact `skill tool` wording, so a host that rewords it leaves those sentences naming a tool the child does not
 have. A model that calls Vibe's own `skill` makes a call Vibe refuses before it runs, and that refusal leaves one failed
 part. The detail stays in the
@@ -1221,7 +1226,7 @@ error and a surface as a toast, and the turn is fenced. An ask that arrives befo
 rejected inside the plugin, without a
 `ctx.permission.assert` and without reaching the user, and the turn stops the same way with `strayAsked`. The runtime tools are exempt by name: `OPENCODE_META_TOOLS` holds `search_tool_functions` and
 `run_typescript`, because they have no OpenCode equivalent, so denying them would guard nothing; a bridged tool is
-reached by the exact name the note writes out (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
+reached from inside `run_typescript`, on `tools`, and not by a top-level call (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
 Vibe never announces one as a call of its own. They render as Vibe's own calls, and a program's budget is Vibe's
 `max_elapsed_ms=60_000` ([mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)). Nothing detects a
 native name before the call: `session/new` reports no tool list (Q9), so §6 records what that costs.
