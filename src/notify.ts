@@ -23,7 +23,7 @@ import {
   NOTICE_TITLE,
   SURFACED,
   notice,
-  noticeKey,
+  noticeId,
   remember,
   type Notice,
   type NoticeLevel,
@@ -49,6 +49,12 @@ export interface NoticeOptions {
    * report is grepped by, in front of the message a user reads. Absent is the message itself.
    */
   readonly line?: string
+  /**
+   * Whether this call is its own notice even when an earlier one said the same words: a
+   * command's answer is about the run that just happened, so it reports every time (§3.7).
+   * Every other notice keeps the dedupe, which is what leaves one line per reason (§3.11).
+   */
+  readonly again?: boolean
 }
 
 export interface NotifierOptions {
@@ -65,6 +71,8 @@ export class Notifier {
   readonly #write: (line: string) => void
   readonly #sink: ((notice: Notice) => void) | undefined
   readonly #seen = new Set<string>()
+  /** How many answers this process has raised: what tells two of them apart (§3.7). */
+  #answers = 0
 
   constructor(options: NotifierOptions = {}) {
     this.#surface = options.surface
@@ -75,15 +83,18 @@ export class Notifier {
   /**
    * Whether this notice was the first of its kind. A repeat is not written, not sunk and not
    * shown: the first one already said it, and §3.11 answers for exactly one line per reason.
+   * An answer is not a repeat of anything, so it is written, sunk and shown every time.
    *
    * This never throws. The surface and the sink belong to other parts of the host — a toast
    * raised from a disposed TUI, or an emit from an rpc that was torn down, must cost the log
    * line nothing and never fail the turn that reported a real problem (§2.4).
    */
   notify(level: NoticeLevel, message: string, options: NoticeOptions = {}): boolean {
-    if (!this.#accept(level, message)) return false
+    const repeated = options.again === true
+    const entry = repeated ? this.#answer(level, message) : notice(level, message)
+    if (!repeated && !this.#accept(entry.id)) return false
     this.#write(`[vibe-agent] ${options.line ?? message}`)
-    this.#emit(notice(level, message))
+    this.#emit(entry)
     this.#toast(NOTICE_TITLE, level, message)
     return true
   }
@@ -95,14 +106,24 @@ export class Notifier {
    * server's log and also reads the same facts itself (§3.10).
    */
   show(entry: Notice): boolean {
-    if (!this.#accept(entry.level, entry.message)) return false
+    if (!this.#accept(entry.id)) return false
     this.#toast(entry.title, entry.level, entry.message)
     return true
   }
 
-  /** Records the notice if it is news. The key is the level and the message (§3.11). */
-  #accept(level: NoticeLevel, message: string): boolean {
-    return remember(this.#seen, noticeKey(level, message))
+  /** Records the notice if it is news. The key is the notice's own id (§3.11). */
+  #accept(id: string): boolean {
+    return remember(this.#seen, id)
+  }
+
+  /**
+   * A notice that is news every time it is raised. Its id counts the call, so the log keeps it
+   * and every surface shows it: the id a repeat is recognised by would otherwise drop it here,
+   * in the log and in the TUI alike.
+   */
+  #answer(level: NoticeLevel, message: string): Notice {
+    this.#answers += 1
+    return { ...notice(level, message), id: `${noticeId(level, message)}.${this.#answers}` }
   }
 
   #emit(entry: Notice): void {

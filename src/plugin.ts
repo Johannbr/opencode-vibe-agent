@@ -505,8 +505,7 @@ export default Plugin.define({
         // activation body has finished, and a user who runs it before then has no command.
         {
           run: () => refreshCatalogue(),
-          raise: (notice) =>
-            notifier.notify(notice.level, notice.message, notice.line === undefined ? {} : { line: notice.line }),
+          raise: commandRaise(notifier),
         },
       )
 
@@ -1367,7 +1366,7 @@ export interface CommandNotice {
  *
  * A failure keeps the sentence the refresh already raised, unchanged: that is the line the
  * host's log holds, so the command's answer is the same notice rather than a second wording
- * of one problem (§3.11 drops the repeat).
+ * of one problem (§3.11, which the answer is raised through rather than deduped by).
  *
  * shortcut: the surfaced set is warnings and errors, so a successful refresh is raised as a
  * warning; the toast is what a user who just ran the command is waiting for. Upgrade when the
@@ -1386,8 +1385,27 @@ export function catalogueNotice(diff: CatalogueDiff): CommandNotice {
 export interface CommandRefresh {
   /** Runs a discovery now, joining the one already in flight (§3.7). */
   run(): Promise<CatalogueDiff>
-  /** Raises the command's one line through the sender every notice goes through (§3.11). */
+  /**
+   * Raises the command's one line through the sender every notice goes through (§3.11). One
+   * per run, whatever the run before it answered.
+   */
   raise(notice: CommandNotice): void
+}
+
+/**
+ * Raises one command answer through the sender every notice goes through (§3.11).
+ *
+ * A command answer is about the run that just happened, so it reports every time: running the
+ * command twice with nothing changed reads two lines, and the failure a flight already raised
+ * is still the command's own answer rather than the repeat §3.11 drops (§3.7).
+ */
+export function commandRaise(notifier: Pick<Notifier, "notify">): (notice: CommandNotice) => void {
+  return (notice) => {
+    notifier.notify(notice.level, notice.message, {
+      ...(notice.line === undefined ? {} : { line: notice.line }),
+      again: true,
+    })
+  }
 }
 
 /**

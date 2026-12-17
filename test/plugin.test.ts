@@ -35,6 +35,7 @@ import {
   MISSING_MODEL_EVENTS,
   missingModel,
   catalogueRefresh,
+  commandRaise,
   discoveryFailureLine,
   discoveryFailureLog,
   discoveryInput,
@@ -64,6 +65,8 @@ import {
 import type { CatalogModel } from "../src/catalog.ts"
 import type { Runtime } from "../src/runtime/locate.ts"
 import { VibeLanguageModel, providerOptions } from "../src/model/language-model.ts"
+import { NoticeChannel } from "../src/notices.ts"
+import { Notifier } from "../src/notify.ts"
 import { register } from "../src/runtime/router.ts"
 import { parts, text, userPrompt, harness, waitFor, type Harness } from "./lib/harness.ts"
 
@@ -918,7 +921,7 @@ describe("the catalogue command", () => {
   test("a refresh that found nothing new says so, and one that failed reports the failure", async () => {
     // Table-driven, because both answers come from the same line: "no change" is what a
     // user reads when the list is current, and the failure is the sentence the refresh
-    // already raised — the same one, so §3.11's dedupe keeps it to a single line.
+    // already raised — the same one, said again as the command's own answer.
     for (const [description, diff, expected] of [
       ["nothing moved", { added: [], removed: [] }, { level: "warning", message: "no change", line: "catalog.refresh no change" }],
       [
@@ -935,6 +938,43 @@ describe("the catalogue command", () => {
       await Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "" }, delivery: "steer" }))
       expect(raised, description).toEqual([expected])
     }
+  })
+
+  test("every run answers, even with the answer a flight already raised", async () => {
+    // The answer is about the run that just happened (§3.7), so it is not the repeat §3.11
+    // drops: a user who runs the command twice with nothing changed reads two answers, and
+    // the failure a flight already reported is still the command's own line.
+    const lines: string[] = []
+    const published: string[] = []
+    const channel = new NoticeChannel()
+    channel.attach((entry) => published.push(entry.message))
+    const notifier = new Notifier({ write: (line) => lines.push(line), sink: (entry) => channel.accept(entry) })
+    let diff: CatalogueDiff = { added: [], removed: [] }
+    const { domain, added } = recordingCommands()
+    await Effect.runPromise(
+      Effect.scoped(
+        registerCommands(
+          domain,
+          { prompt: () => Effect.void },
+          { run: async () => diff, raise: commandRaise(notifier) },
+        ),
+      ),
+    )
+    const entry = added.find((command) => command.name === "vibe-refresh-models")
+    if (entry === undefined) throw new Error("vibe-refresh-models was not registered")
+    const run = () =>
+      Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "" }, delivery: "steer" }))
+    await run()
+    await run()
+    expect(lines).toEqual(["[vibe-agent] catalog.refresh no change", "[vibe-agent] catalog.refresh no change"])
+    expect(published).toEqual(["no change", "no change"])
+    // The refresh raised this one itself, and the command answers with the same sentence: one
+    // more line and one more notice on its way to a surface, because it answers a run of its own.
+    notifier.notify("error", "discovery.failed stopped")
+    diff = { added: [], removed: [], failure: "discovery.failed stopped" }
+    await run()
+    expect(lines.slice(2)).toEqual(["[vibe-agent] discovery.failed stopped", "[vibe-agent] discovery.failed stopped"])
+    expect(published.slice(2)).toEqual(["discovery.failed stopped", "discovery.failed stopped"])
   })
 })
 
