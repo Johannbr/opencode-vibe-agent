@@ -1110,14 +1110,16 @@ session the host's history stands for.
 - **In `"vibe"` mode, approval feedback is grouped by session.** No OpenCode tool-call id reaches a provider, so
   OpenCode's UI attributes
   a relayed approval to the session, not to a specific message.
-- **A model added to Vibe after the last refresh is refused by OpenCode, before a request reaches this plugin.** A
-  client that submits over OpenCode's server API — the desktop app, the web UI, the SDK, `opencode serve` — reports that
-  refusal as a session failure event, and the plugin's refresh runs from it, so the resend after the refresh works. The
+- **A model added to Vibe after the last refresh is refused by OpenCode, before a request reaches this plugin.** The
+  client reports `Model unavailable`, and with another provider configured OpenCode can answer the same prompt on a
+  different configured model instead. A client that submits over OpenCode's server API — the desktop app, the web UI, the
+  SDK, `opencode serve` — reports that refusal as a session failure event, and the plugin's refresh runs from it, so the
+  resend after the refresh works; `/vibe-refresh-models` makes the model appear without one. The
   TUI refuses an unlisted model itself, before sending, and `opencode run -m` fails with no event at all: there the
   refresh is `/vibe-refresh-models`, or the background tick, which runs every six hours from activation, so a
   long-running OpenCode can hold a list up to about twelve hours old. Activation is not held on an empty cache either:
   the first start registers the provider and begins its discovery pass, so a message sent while that pass runs can fail
-  once with "Model unavailable", and a resend after it finishes works
+  once with `Model unavailable`, and a resend after it finishes works
   ([Models and reasoning effort](#models-and-reasoning-effort)).
 
 #### By design or in this plugin
