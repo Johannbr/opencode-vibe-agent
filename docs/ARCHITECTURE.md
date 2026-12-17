@@ -1190,10 +1190,14 @@ words it with. A park that has no result `BACKGROUND_AFTER_MS` (45 000 ms) after
 still running in OpenCode, and its real result arrives later as a wake. The number is measured, not chosen: Vibe abandons
 a bridged MCP call 60.08 s after it starts and fails it with `client interrupt`, the turn ending `cancelled`, while
 injection takes up to ~1.9 s — 45 s leaves a 15 s margin, and a 55 s wait leaves ~3 s and is too close
-(`docs/spikes/0.5.0-native-mode.md` Q5). That margin covers one call. The program the call is awaited in is bounded
-at 60 s from its own start (`max_elapsed_ms=60_000`), so a program that awaits several calls in sequence can reach
-that bound before a later call's 45 s answer, and the turn ends `cancelled` all the same. The note therefore sends a
-shell or subagent call that may run long into a program of its own. The park is one state machine (`Park.state`):
+(`docs/spikes/0.5.0-native-mode.md` Q5). That margin covers one call. The program the call is awaited in has a budget
+of its own — `max_elapsed_ms=60_000` (`harness/runtime/session/programs.py:5`) — counted from the program's start and
+paused while an approval or hook waits: when it runs out, sleeps end early and the program stops before its next tool
+call, which it reaches as a catchable `ProgramBudgetExceeded` (Vibe's own `run_typescript` description, in
+`harness/core/_native.pyd`). A call already running is not cut by it: a call made from a program is given the full
+budget again, counted from that call's start (`harness/runtime/capabilities/execution.py:133`), so the 45 s answer
+still reaches it, and the budget ends the program at its next call. The note therefore sends a shell or subagent call
+that may run long into a program of its own. The park is one state machine (`Park.state`):
 
 - `waiting` — the host call has not been emitted yet, because a native call this step announced has no terminal update,
   or because the turn is detached and no request has attached to it.
