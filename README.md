@@ -298,8 +298,8 @@ An ask for such a call never reaches the user: the plugin answers it rejected it
 error and toast follow with a sentence saying the ask was refused.
 
 Vibe's discovery and programmatic routes are the exception and stay allowed, because they have no OpenCode equivalent
-and a bridged tool is deferred behind them: `search_tool_functions` and `run_typescript`, the latter including
-`self.sleep` and `self.wait` inside one program. They render as Vibe's own calls. That program's budget is Vibe's
+and denying them would guard nothing: `search_tool_functions` and `run_typescript`, the latter including `self.sleep`
+and `self.wait` inside one program. They render as Vibe's own calls. That program's budget is Vibe's
 (`max_elapsed_ms=60_000`, [mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)).
 
 A native call is only detected when Vibe announces it — at its first sight, with the verdict at its terminal update —
@@ -599,8 +599,9 @@ in. OpenCode 2.4.2 has no per-agent form of it: an agent selects a model and a `
 settings. The mode is applied per session while the session is idle, so it does not leak to your Vibe CLI.
 
 In `"opencode"` mode the setting is still applied to the Vibe session, and there is almost nothing left for it to
-decide: Vibe's own tools are off, every tool a turn runs is one of OpenCode's, and OpenCode's own rules answer each
-call ([Tool modes](#tool-modes)). `auto-approve` therefore moves no tool decision into Vibe in that mode.
+decide: Vibe's own tools are off, every tool a turn runs is one of OpenCode's apart from Vibe's two runtime tools, and
+OpenCode's own rules answer each call ([Tool modes](#tool-modes)). `auto-approve` therefore moves no tool decision into
+Vibe in that mode.
 
 `smart-approve`'s utility model is Vibe's own; it may run on another provider and credential route, outside the gate
 above. In `"vibe"` mode `auto-approve` moves every decision into Vibe — OpenCode sees nothing at all.

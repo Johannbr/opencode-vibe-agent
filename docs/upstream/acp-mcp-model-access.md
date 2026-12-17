@@ -6,7 +6,7 @@ A client that declares a stdio MCP server in `session/new` gets its tools deferr
 (`mcp_opencode_host.*`), keeps them out of the model's direct tool list, and the model reaches them through the native
 `search_tool_functions` or by already knowing an exact qualified name. The client has no way to ask for the other
 outcome. Each discovery costs an extra tool round-trip inside the turn, plus the tokens of the returned catalogue. A
-client that fences the catalogue with `VIBE_ENABLED_TOOLS` loses that search route as well, and the only way in is a
+client that fences the catalogue with `VIBE_ENABLED_TOOLS` loses that search route as well, and the way in is a
 system message that writes out every exact qualified name.
 
 ## Observed — vibe-acp 3.2.3
@@ -31,13 +31,13 @@ its exact `mcp_opencode_host.<tool>` name runs.
 ## Observed — with the allowlist fence, on 3.2.3 and 3.2.4
 
 A client whose session must run nothing but the declared server's tools sets `VIBE_ENABLED_TOOLS` to that server's
-prefix and lists the native names in `VIBE_DISABLED_TOOLS`. Under that fence the declared tools are still deferred and
-`search_tool_functions` answers with none of them, while the model's own tool list still offers `read_file`,
-`write_file`, `edit`, `bash`, `skill`, `run_typescript` and `search_tool_functions`: a call to one of the first five is
-denied per call (`tool_denied`, [#1552](https://github.com/mistralai/mistral-vibe/issues/1552)), while the two meta
-tools run and reach none of the server's tools. The only route into a turn is then a
-call whose tool name is written out in full — `mcp_opencode_host.<tool>` — which the client can only put in a system
-message or a prompt.
+prefix and lists the native names in `VIBE_DISABLED_TOOLS`. Under that fence the declared tools are still deferred, and
+the model's own tool list still offers `read_file`, `write_file`, `edit`, `bash`, `skill`, `run_typescript` and
+`search_tool_functions`: a call to one of the first five is denied per call (`tool_denied`,
+[#1552](https://github.com/mistralai/mistral-vibe/issues/1552)). `search_tool_functions` runs, and the calls made there
+returned none of the server's tools; each was `mode: "details"` with no query, so a targeted query is untested. The route
+the client can rely on is a call whose tool name is written out in full — `mcp_opencode_host.<tool>` — which it can only
+put in a system message or a prompt.
 
 Minimal reproduction: `session/new` with one stdio `mcpServers` entry, and the `vibe-acp` child started with
 
@@ -47,9 +47,9 @@ VIBE_DISABLED_TOOLS='["bash","git_bash","powershell","read_file","write_file","e
 ```
 
 Prompt "read the file probe.txt through the bridge". The tools the request offers are Vibe's builtins; the declared
-server's tools are absent from that list; a `search_tool_functions` call for them returns none; a call by the exact
-`mcp_opencode_host.read` name runs. `read_file` arrives as a `tool_call` with `_meta.tool_name: "read_file"` and fails
-with `error.code: "tool_denied"`. Reproduced on `vibe-acp` 3.2.3 and 3.2.4.
+server's tools are absent from that list; a `search_tool_functions` call for them returns none, as above; a call by the
+exact `mcp_opencode_host.read` name runs. `read_file` arrives as a `tool_call` with `_meta.tool_name: "read_file"` and
+fails with `error.code: "tool_denied"`. Reproduced on `vibe-acp` 3.2.3 and 3.2.4.
 
 The field that would change the outcome is dropped three times on the way down: `_project_acp_mcp_servers`
 (`acp/agent.py:488-522`) keeps `name`, `command`, `args`, `env`; `SessionMCPStdioServer`

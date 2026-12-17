@@ -1023,13 +1023,15 @@ decided the skill does not exist. What the note can say follows the mode (`bridg
 bridge by its prefix and says to read a bridged tool's description before its first call, since a tool Vibe also has
 natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried by its exact
 `mcp_opencode_host.<tool>` name — or says that request carried none — says those tools are deferred, that
-`search_tool_functions` cannot find them and that the way in is a call named exactly that, names the Vibe tools left in
-the model's own list — the five builtins a call to which is denied, and the two meta tools that run and reach none of
-the bridged ones — and maps each Vibe builtin the request offers a replacement for to that bridged tool, so a model that
-would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the
-bridged tools was read as a description of a list the model did not have: the first call went to a Vibe builtin and came
-back `tool_denied`. Those names track what Vibe 3.2.x still lists under the six `OPENCODE_TOOL_ENV` levers (Q1), not the
-`VIBE_DISABLED_TOOLS` denylist, so a release that renames or adds a builtin needs that list updated. It adds the
+`search_tool_functions` cannot find them — the search calls made under this mode's fence returned none, each
+`mode: "details"` with no query — and that the way in is a call named exactly that, names the Vibe tools left in the
+model's own list — the five builtins a call to which is denied, and the two meta tools, which run and are not the way
+in — and maps each Vibe builtin the request offers a replacement for to that bridged tool, so a model that would reach
+for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools
+was read as a description of a list the model did not have: the first call went to a Vibe builtin and came back
+`tool_denied`. The five are what Vibe 3.2.x still lists to the model whatever the six `OPENCODE_TOOL_ENV` levers say
+(Q1, Q8, [mistral-vibe#1552](https://github.com/mistralai/mistral-vibe/issues/1552)), and the levers deny them per
+call; a release that renames or adds a builtin needs that list updated. It adds the
 one thing a model cannot guess:
 a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
@@ -1057,8 +1059,8 @@ start and connect, and a failure they report stays in Vibe's output: the c1 live
 failed to connect" inside `"opencode"` mode. `VIBE_ENABLE_MCP` is deliberately never set
 to `false`: it marks every resolved MCP server disabled, this bridge included, and in this mode the bridge is the only
 route a tool has into the turn. What the mode cannot do is remove Vibe's tools from the session — they stay registered
-and are denied per call (Q1, Q8) — so every tool a turn runs is a bridged one, and a native call is a violation this
-section states below.
+and are denied per call (Q1, Q8) — so every tool a turn runs is a bridged one or one of the two meta tools, and a
+native call is a violation this section states below.
 
 Without a bridge that mode has no tools at all, so `Sessions.run` refuses the turn before a child is spawned
 (`bridgeRefusal`): the sentence names the cause — `the "hostTools" option turns the bridge off`, or no JavaScript
@@ -1195,11 +1197,11 @@ refusal the runtime judged, so the turn cannot continue: the part says what ran,
 error and a surface as a toast, and the turn is fenced. An ask that arrives before that terminal update is answered
 rejected inside the plugin, without a
 `ctx.permission.assert` and without reaching the user, and the turn stops the same way with `strayAsked`. The runtime tools are exempt by name: `OPENCODE_META_TOOLS` holds `search_tool_functions` and
-`run_typescript`, because a bridged tool is deferred behind them (Q3) and they have no OpenCode equivalent, while
-`self.sleep` and `self.wait` exist only inside such a program and are never announced as calls of their own. They render
-as Vibe's own calls, and a program's budget is Vibe's `max_elapsed_ms=60_000`
-([mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)). Nothing detects a native name before the
-call: `session/new` reports no tool list (Q9), so §6 records what that costs.
+`run_typescript`, because they have no OpenCode equivalent, so denying them would guard nothing; a bridged tool is
+reached by the exact name the note writes out (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
+Vibe never announces one as a call of its own. They render as Vibe's own calls, and a program's budget is Vibe's
+`max_elapsed_ms=60_000` ([mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)). Nothing detects a
+native name before the call: `session/new` reports no tool list (Q9), so §6 records what that costs.
 
 The bridge also ships its own map. `skills/vibe-agent-host-tools/SKILL.md` is registered on OpenCode's skill domain
 with `ctx.skill.transform` when the plugin activates and disposed with it, so `skill` serves it beside the user's own
