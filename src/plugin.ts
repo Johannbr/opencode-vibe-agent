@@ -776,6 +776,11 @@ export default Plugin.define({
         // Persisting and reloading are what a successful discovery can still fail at, and
         // an exit keeps the reason, so a failure reads as one line instead of
         // disappearing (§3.7).
+        //
+        // The race the check above closed is open again by now: the read and the catalogue
+        // build in between are not synchronous with this write, and a row written or a provider
+        // reloaded after `retire` is exactly what the abort exists to prevent (§3.7).
+        if (discovery.signal.aborted) return { added: [], removed: [] }
         const published = yield* Effect.exit(
           Effect.gen(function* () {
             yield* ctx.storage.set(STORAGE_CATALOG, next.row as never)
