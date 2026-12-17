@@ -764,10 +764,10 @@ export default Plugin.define({
           return { added: [], removed: [], failure: line }
         }
         const moved = catalogueDiff(catalog, next.row.models)
-        catalog = [...next.row.models]
-        image = next.row.image === true
         // The discovery has just written Vibe's own catalogue, so this is the read that sees
-        // what it established: the aliases and windows a model is published with.
+        // what it established: the aliases and windows a model is published with. It is read
+        // before the reload, because the transform publishes from it. The catalogue itself is
+        // not this activation's until the publish goes through, below.
         limits = readLimits({ env })
         // The row is written whether or not the catalogue moved: it is the cache's own
         // lifetime being renewed, and a discovery that found no change is still the
@@ -792,6 +792,11 @@ export default Plugin.define({
           notifier.notify("error", line)
           return { added: [], removed: [], failure: line }
         }
+        // What the provider now serves is this activation's catalogue, and only now: a publish
+        // that failed leaves the list it was serving, so the next refresh measures the same
+        // change and publishes it instead of finding nothing to do and never republishing.
+        catalog = [...next.row.models]
+        image = next.row.image === true
         return moved
       })
       // One discovery at a time, whichever of the four triggers asked (§3.7): a flight
