@@ -220,7 +220,7 @@ describe("the system block after a session's first prompt", () => {
     // `run_typescript` program rather than by a top-level call.
     expect(sent.startsWith(REOPENED)).toBe(true)
     expect(sent).toContain("Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.")
-    expect(sent).toContain("Use the `tools.mcp_opencode_host.skill({ id })` to load a skill")
+    expect(sent).toContain("Use the `tools.mcp_opencode_host.skill({ id })` call to load a skill")
     expect(sent).not.toContain("Use the skill tool")
     await h.dispose()
   })

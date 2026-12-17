@@ -1885,9 +1885,9 @@ ${SYSTEM}`)])
     const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
     const rewritten = [
       "Skills provide specialized instructions and workflows for specific tasks.",
-      "Use the `tools.mcp_opencode_host.skill({ id })` to load a skill when a task matches its description.",
+      "Use the `tools.mcp_opencode_host.skill({ id })` call to load a skill when a task matches its description.",
       "The user may also invoke a skill directly. When that happens, its instructions appear in the " +
-        "conversation as a <skill_content> block, the same shape the `tools.mcp_opencode_host.skill({ id })` " +
+        "conversation as a <skill_content> block, the same shape the `tools.mcp_opencode_host.skill({ id })` call " +
         "returns. A skill that is already present this way does not need to be invoked again.",
       "<available_skills>",
       "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
@@ -1962,7 +1962,7 @@ ${SYSTEM}`)])
       ],
       [
         "Skills provide specialized instructions and workflows for specific tasks.",
-        "Use the `tools.mcp_opencode_host.skill({ id })` to load a skill when a task matches its description.",
+        "Use the `tools.mcp_opencode_host.skill({ id })` call to load a skill when a task matches its description.",
         "<available_skills>",
         "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
         "  <skill>",
