@@ -653,45 +653,46 @@ the shape is verified live on 2.4.2 and 2.6.0 through `serve`, while the 2.6.0 T
 `opencode run -m vibe-agent/<unknown>` fails with no event at all, so for either of those the refresh is
 `/vibe-refresh-models` or the background tick. A trigger that arrives while a discovery runs joins it, so two never boot
 two runtimes; the wait is discovery's own, and teardown closes the child the flight started, and a flight that is
-interrupted re-checks the abort before it writes the cache or reloads the provider. The command answers with the ids that
-arrived or left, or `no change`, through §3.11's sender, on the surfaces that can show a notice and in the log a surface
-replays — never as a line of this plugin's own log: a run that failed reports the line the refresh already wrote, and one
-that moved nothing writes nothing at all, so one failure stays one line however many runs report it. Every run still
-answers, because the answer belongs to the run and not to the sentence. The failing request itself is never retried — the
-refresh is what makes the resend work. A reload is the transform run again, and the transform publishes the catalogue this
-activation holds when it runs, so the flight hands it the discovered list *before* the reload that publishes it: assigned
-afterwards, a cold start serves the empty list it started on and a refresh serves the one it replaced, both with no line
-saying so. A publish that fails before the row is written puts the list that was actually there back, so the next flight
-measures the same change rather than finding nothing to do; a reload that fails after the write keeps the discovered
-list, because that is what the stored row names and what the next activation reads, and the next refresh retries that
-reload, because no later discovery measures a change to publish. The refresh publishes no provider when it fails, and
-nothing above it looks at the cause, so each way it can end without a published catalogue reports itself in exactly one
-line — the flight's own; a command reporting that failure answers on the surfaces and writes none (§3.11). A failure
-reports `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape
-it cannot read — a null-prototype rejection and a throwing `cause` getter included, and an empty or whitespace-only reason
-counted as unreadable, because a line that names nothing is as invisible as no line. A discovery that returns no model
-reports `catalog.empty` and leaves the list the cache already held, and a catalogue that cannot be persisted, or a
-provider that cannot be reloaded after a successful discovery, reports `catalog.failed`. Activation reports neither: there
-the condition is "no cache yet", which every fresh start has for a second before the models arrive. A refresh aborted by
-teardown reports nothing. A scratch directory that cannot be removed is reported as `discovery.cleanup` and costs no
-catalogue: on Windows a background child that inherited the directory as its cwd makes the removal throw `EBUSY`, and the
-directory is left in place either way, so withholding the catalogue would only turn a hygiene failure into no provider.
-Every discovery scratch directory lives under one parent, `<os temp>/opencode-vibe-agent/`, which is used only when it is
-provably this plugin's own: created 0700, a plain directory rather than a link, and on POSIX owned by this user with no
-group or other write bits. An activation sweeps that parent's `discovery-*` entries older than 30 minutes, one removal
-attempt each, best effort, never a reason to withhold a catalogue, and reported as one note in the same line. 0.1.1's own
-`vibe-agent-discovery-*` directories are the second site and live in the temp root rather than under the parent, so they
-are swept first and whatever the parent's verdict is: a host that crashed mid-refresh left one beside a parent this
-version may refuse. Both sites are one implementation and draw on one budget of 200 removals per activation — the legacy
-entries first — because an activation that finds a pile in the shared temp directory must not stall the host's loop and
-then start on the parent's; a directory that is a link is skipped, and on POSIX so is one another account owns. A parent
-that is a link, a file or another user's is neither swept nor entered, and discovery falls back to the plain
-`vibe-agent-discovery-*` directory 0.1.1 created, so an unusable parent never costs a provider. A host that exited
-mid-refresh therefore costs one empty directory, and only until the next refresh. Removing that directory retries, because
-Bun's `fs.rmSync` ignores `maxRetries` and `retryDelay` (`src/temp.ts`), and the wait between attempts is a timer, so the
-host's event loop keeps running while a child lets go. The timers are unref'd, so a retry never holds the process open,
-and the backoff is bounded at 750 ms across five attempts. Discovery awaits the removal before it reports, so a catalogue
-is never handed out beside a teardown still in flight.
+interrupted re-checks the abort before it writes the cache or reloads the provider. The command answers with the ids
+that arrived or left, measured against the list the provider is serving, or `no change`, through §3.11's sender, on the
+surfaces that can show a notice and in the log a surface replays — never as a line of this plugin's own log: a run that
+failed reports the line the refresh already wrote, and one that moved nothing writes nothing at all, so one failure
+stays one line however many runs report it. Every run still answers, because the answer belongs to the run and not to
+the sentence. The failing request itself is never retried — the refresh is what makes the resend work. A reload is the
+transform run again, and the transform publishes the catalogue this activation holds when it runs, so the flight hands
+it the discovered list *before* the reload that publishes it: assigned afterwards, a cold start serves the empty list it
+started on and a refresh serves the one it replaced, both with no line saying so. A publish that fails before the row is
+written puts the list that was actually there back, so the next flight measures the same change rather than finding
+nothing to do; a reload that fails after the write keeps the discovered list, because that is what the stored row names
+and what the next activation reads, and the next refresh retries that reload, because no later discovery measures a
+change to publish. The refresh publishes no provider when it fails, and nothing above it looks at the cause, so each way
+it can end without a published catalogue reports itself in exactly one line — the flight's own; a command reporting that
+failure answers on the surfaces and writes none (§3.11). A failure reports `discovery.failed` with the failure and its
+cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot read — a null-prototype rejection and a
+throwing `cause` getter included, and an empty or whitespace-only reason counted as unreadable, because a line that
+names nothing is as invisible as no line. A discovery that returns no model reports `catalog.empty` and leaves the list
+the cache already held, and a catalogue that cannot be persisted, or a provider that cannot be reloaded after a
+successful discovery, reports `catalog.failed`. Activation reports neither: there the condition is "no cache yet", which
+every fresh start has for a second before the models arrive. A refresh aborted by teardown reports nothing. A scratch
+directory that cannot be removed is reported as `discovery.cleanup` and costs no catalogue: on Windows a background
+child that inherited the directory as its cwd makes the removal throw `EBUSY`, and the directory is left in place either
+way, so withholding the catalogue would only turn a hygiene failure into no provider. Every discovery scratch directory
+lives under one parent, `<os temp>/opencode-vibe-agent/`, which is used only when it is provably this plugin's own:
+created 0700, a plain directory rather than a link, and on POSIX owned by this user with no group or other write bits.
+An activation sweeps that parent's `discovery-*` entries older than 30 minutes, one removal attempt each, best effort,
+never a reason to withhold a catalogue, and reported as one note in the same line. 0.1.1's own `vibe-agent-discovery-*`
+directories are the second site and live in the temp root rather than under the parent, so they are swept first and
+whatever the parent's verdict is: a host that crashed mid-refresh left one beside a parent this version may refuse. Both
+sites are one implementation and draw on one budget of 200 removals per activation — the legacy entries first — because
+an activation that finds a pile in the shared temp directory must not stall the host's loop and then start on the
+parent's; a directory that is a link is skipped, and on POSIX so is one another account owns. A parent that is a link, a
+file or another user's is neither swept nor entered, and discovery falls back to the plain `vibe-agent-discovery-*`
+directory 0.1.1 created, so an unusable parent never costs a provider. A host that exited mid-refresh therefore costs
+one empty directory, and only until the next refresh. Removing that directory retries, because Bun's `fs.rmSync` ignores
+`maxRetries` and `retryDelay` (`src/temp.ts`), and the wait between attempts is a timer, so the host's event loop keeps
+running while a child lets go. The timers are unref'd, so a retry never holds the process open, and the backoff is
+bounded at 750 ms across five attempts. Discovery awaits the removal before it reports, so a catalogue is never handed
+out beside a teardown still in flight.
 
 ### 3.8 Plugin reload and generation routing
 OpenCode caches one language model per location and serves it again after this plugin's hooks are replaced, so a model
