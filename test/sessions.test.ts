@@ -1894,6 +1894,19 @@ describe("A7 foreign provider history", () => {
       | undefined
   }
 
+  /** The tool round another provider worked, as the context stores it. */
+  function storedRound(id: string, text = "The number is 4729."): HistoryMessage {
+    return storedAssistant(id, [
+      { type: "text", text },
+      {
+        type: "tool",
+        id: "call-1",
+        name: "read_file",
+        state: { status: "completed", input: { filePath: "a.txt" }, content: [{ type: "text", text: "file contents" }] },
+      },
+    ])
+  }
+
   /** The tool round another provider worked, as the request prompt carries it. */
   function promptRound(id: string, text = "The number is 4729."): PromptMessage {
     return {
@@ -1932,15 +1945,7 @@ describe("A7 foreign provider history", () => {
     history.push(
       storedAssistant("a1", spoken("OK"), "vibe-agent"),
       storedUser("u2", "two"),
-      storedAssistant("a2", [
-        { type: "text", text: "The number is 4729." },
-        {
-          type: "tool",
-          id: "call-1",
-          name: "read_file",
-          state: { status: "completed", input: { filePath: "a.txt" }, content: [{ type: "text", text: "file contents" }] },
-        },
-      ]),
+      storedRound("a2"),
     )
     const next = request([
       ...userPrompt("one"),
@@ -2188,6 +2193,37 @@ describe("A7 foreign provider history", () => {
       "<assistant>\nan answer the seed never carried\n</assistant>\n\n<user>\nthree\n</user>",
     )
     expect(row(h)).toMatchObject({ seen: { count: 3 }, foreign: ["a1", "a2"] })
+    await h.dispose()
+  })
+
+  test("a seed records the foreign turns the request carries past the stored history", async () => {
+    // The live shape: another provider answered each step, so the stored history ends on its
+    // answers and the request's last user message is one the host has not stored yet. The
+    // seed renders those answers, so it carried them; recording them is what stops the next
+    // request sending the same turns again.
+    const history: HistoryMessage[] = [storedUser("u1", "one")]
+    const h = harness(
+      { turns: [[{ text: "first" }], [{ text: "second" }]] },
+      { history: async () => history },
+    )
+    history.push(
+      storedRound("a1"),
+      storedAssistant("a2", spoken("forty-seven")),
+    )
+    const first = request([
+      ...userPrompt("one"),
+      promptRound("a1"),
+      { role: "assistant", id: "a2", content: spoken("forty-seven") },
+      ...userPrompt("two"),
+    ])
+    await driveTurn(h.sessions, { prompt: first })
+    expect(row(h)).toMatchObject({ seen: { count: 2 }, foreign: ["a1", "a2"] })
+
+    // The next request adds one message, and the stored history still ends on the answers the
+    // seed carried: nothing it carried travels again, so the turn is the new message alone.
+    await driveTurn(h.sessions, { prompt: request([...first, ...userPrompt("three")]) })
+    expect(h.prompts()[1]).toBe("<user>\nthree\n</user>")
+    expect(h.entries("recv").filter((entry) => entry.method === "session/new")).toHaveLength(1)
     await h.dispose()
   })
 

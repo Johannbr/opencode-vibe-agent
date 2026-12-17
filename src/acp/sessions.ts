@@ -1360,15 +1360,31 @@ function catchUpOf(
 
 /**
  * The foreign assistant ids a seed carried (§3.4). A seed renders the whole request
- * prompt, whose last message is the user's own: an answer stored after that message is
- * not in it, so it stays undelivered and travels as the next turn's catch-up.
+ * prompt: an answer the prompt places before its last user message is in it, and one
+ * stored after that message is not, so it stays undelivered and travels as the next turn's
+ * catch-up.
+ *
+ * The history places that message only once the host has stored it. A history that lags
+ * the request — the prompt carries user messages after every one it holds, the message
+ * being sent at least — leaves nothing after that edge, so every answer in it was rendered;
+ * cutting at the history's own last user message would record none of them and the next
+ * turn would send the same answers again.
  *
  * When the host's request messages carry their stored ids, only the ids this plugin can
  * see in both are recorded — a message the request no longer renders was never delivered,
  * whatever the context still lists.
  */
-function seedCarried(history: ReadonlyArray<HistoryMessage>, promptIds: ReadonlySet<string>): string[] {
-  const last = lastUserAt(history)
+function seedCarried(
+  history: ReadonlyArray<HistoryMessage>,
+  promptUsers: ReadonlyArray<string>,
+  promptIds: ReadonlySet<string>,
+): string[] {
+  const stored = renderedUsersOf(history)
+  const lags =
+    stored.length > 0 &&
+    stored.length < promptUsers.length &&
+    stored.every((text, index) => text === promptUsers[index])
+  const last = lags ? history.length - 1 : lastUserAt(history)
   if (last < 0) return []
   const carried = foreignOf(history.slice(0, last + 1))
   return promptIds.size === 0 ? carried : carried.filter((id) => promptIds.has(id))
@@ -2944,7 +2960,7 @@ export class Sessions {
     // turn seeds: a reopen that fails after an idle retirement falls back to that seed
     // later, inside `start`, and would otherwise record no foreign history at all and
     // reseed on every turn after it.
-    const seedForeign = seedCarried(history, promptIds)
+    const seedForeign = seedCarried(history, visible.users, promptIds)
     const carried = seedSession ? seedForeign : (catchUp?.foreign ?? [])
     const plan: Plan = {
       seedSession,
