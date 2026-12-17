@@ -336,20 +336,23 @@ describe("the catalogue a cold activation discovers", () => {
     const fixture = discoveryFixture()
     const rig = providerRig()
 
-    const { exit } = await activateUntil(
-      { binary: process.execPath, args: fixture.args, prestart: false, hostTools: null },
-      rig.domain,
-      () => (rig.published.length >= 2 ? true : undefined),
-    )
+    try {
+      const { exit } = await activateUntil(
+        { binary: process.execPath, args: fixture.args, prestart: false, hostTools: null },
+        rig.domain,
+        () => (rig.published.length >= 2 ? true : undefined),
+      )
 
-    expect(exit._tag).toBe("Success")
-    // The first run is the activation's own, on the list a cache it does not have would carry.
-    expect(rig.published[0]).toEqual([])
-    // The second is the refresh's reload: the one the provider serves from then on.
-    expect(rig.published.at(-1)).toEqual(DISCOVERED.map((model) => model.id))
-    // A fixture this case made is this case's to remove: the run root's janitor
-    // (`test/lib/temp-root.ts`) would keep it until the whole run ends.
-    rmSync(fixture.stateDir, { recursive: true, force: true })
+      expect(exit._tag).toBe("Success")
+      // The first run is the activation's own, on the list a cache it does not have would carry.
+      expect(rig.published[0]).toEqual([])
+      // The second is the refresh's reload: the one the provider serves from then on.
+      expect(rig.published.at(-1)).toEqual(DISCOVERED.map((model) => model.id))
+    } finally {
+      // A fixture this case made is this case's to remove: the run root's janitor
+      // (`test/lib/temp-root.ts`) would keep it until the whole run ends.
+      rmSync(fixture.stateDir, { recursive: true, force: true })
+    }
   })
 })
 
