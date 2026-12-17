@@ -21,9 +21,8 @@ const plugin = require("@opencode/plugin")
 const PLUGIN_ID = "opencode-vibe-agent"
 const NOTICE_EVENT = `rpc.${PLUGIN_ID}.notice`
 
-/** The three things a notice can be, and the two worth interrupting someone for. */
+/** The three things a notice can be. */
 const LEVELS = ["info", "warning", "error"]
-const SURFACED = ["warning", "error"]
 
 /** The title a notice carries when it does not bring one. */
 const TITLE = "Vibe Agent"
@@ -107,7 +106,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
   const present = (notice) => {
     if (stopped() || !isNotice(notice)) return
-    if (!SURFACED.includes(notice.level)) return
     if (shown.has(notice.id)) return
     shown.add(notice.id)
     const pendingToast = toastFor(notice)
