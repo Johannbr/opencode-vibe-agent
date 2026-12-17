@@ -30,11 +30,11 @@ Which tools are bridged follows the request. The plugin passes through what Open
 
 | Task | Use this | Not this |
 | --- | --- | --- |
-| Track the plan | `mcp_opencode_host.todowrite`, if present | Vibe's `todo`, which the user never sees |
-| Ask the user a question | `mcp_opencode_host.question`, if present | Vibe's `ask_user_question` |
-| Load a skill | `mcp_opencode_host.skill`, if present | Vibe's `skill`, which reads Vibe's folders rather than the user's OpenCode skills |
-| Delegate work | `mcp_opencode_host.subagent` | Vibe's `agents.spawn`, which the user never sees |
-| Run JavaScript over the tool catalog | `mcp_opencode_host.execute`, if present | — |
+| Track the plan | `tools.mcp_opencode_host.todowrite`, if present | Vibe's `todo`, which the user never sees |
+| Ask the user a question | `tools.mcp_opencode_host.question`, if present | Vibe's `ask_user_question` |
+| Load a skill | `tools.mcp_opencode_host.skill`, if present | Vibe's `skill`, which reads Vibe's folders rather than the user's OpenCode skills |
+| Delegate work | `tools.mcp_opencode_host.subagent` | Vibe's `agents.spawn`, which the user never sees |
+| Run JavaScript over the tool catalog | `tools.mcp_opencode_host.execute`, if present | — |
 | Collect a delegated child's result | nothing: end your turn | Vibe's `wait`, `task`, or polling |
 
 Reach it as `await tools.mcp_opencode_host.execute({ code })` inside `run_typescript`; the `code` that program runs is `await tools.<namespace>.<tool>({ ... })`.
@@ -45,7 +45,7 @@ In `vibe` mode Vibe's own `agents.spawn` stays the cheap choice for a short help
 
 Never sleep and never poll for background work.
 
-In `opencode` mode a command goes through `mcp_opencode_host.shell`, which runs in the foreground and returns its output when it finishes. There is nothing to wait for, so finish your remaining steps and end your turn.
+In `opencode` mode a command goes through `tools.mcp_opencode_host.shell`, awaited in `run_typescript`, which runs in the foreground and returns its output when it finishes. There is nothing to wait for, so finish your remaining steps and end your turn.
 
 ## Delegating with `subagent`
 
@@ -55,7 +55,7 @@ In `opencode` mode a command goes through `mcp_opencode_host.shell`, which runs 
 - `prompt`: the whole task. The child starts with fresh context, so restate every file, constraint and expected result.
 - `sessionID`: pass the id an earlier call returned to send that child a follow-up.
 
-Only a refusal earns a lookup: a call fails with `Model "<provider>/<id>" is not available.` and starts nothing. Then run this inside `execute` (`mcp_opencode_host.execute` in `opencode` mode):
+Only a refusal earns a lookup: a call fails with `Model "<provider>/<id>" is not available.` and starts nothing. Then run this `code` in `execute`, `await tools.mcp_opencode_host.execute({ code })` from `run_typescript`:
 
 ```js
 const r = await tools.opencode.models({ provider: "vibe-agent", query: "flash" })
