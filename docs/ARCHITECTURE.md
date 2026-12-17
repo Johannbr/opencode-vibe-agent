@@ -644,12 +644,17 @@ sentence rides the `discovery.failed` line ahead of the reason, which is the dis
 proven gone. `CATALOG_VERSION` is bumped whenever the shape changes, so a cache written without limits is discarded
 instead of served. `CATALOG_TTL_MS` bounds the running process as much as
 activation: the activation's own scope re-discovers every six hours, through the same path, and every trigger reaches one
-flight at a time — activation, that tick, `/vibe-refresh-models`, and the `session.step.failed` or
-`session.execution.failed` error OpenCode publishes with `Model unavailable: vibe-agent/<id>` when a request names a model
-this provider does not hold. A trigger that arrives while a discovery runs joins it, so two never boot two runtimes; the
-wait is discovery's own, and teardown closes the child the flight started. The command answers with the ids that arrived
-or left, or `no change`, as one line through §3.11's sender. The failing request itself is never retried — the refresh is
-what makes the resend work. The refresh publishes no provider when it fails, and its own catch
+flight at a time — activation, that tick, `/vibe-refresh-models`, and the session failure event
+(`session.step.failed` or `session.execution.failed`) OpenCode reports with `Model unavailable: vibe-agent/<id>` when a
+request names a model this provider does not hold. The event's shape is verified on 2.4.2 and 2.6.0; whether a surface
+emits one is the client's own behaviour, and a client that refuses the model before sending produces none — the 2.6.0 TUI
+shows its own `Model unavailable` toast, sends no request and raises no session error, so there the refresh is
+`/vibe-refresh-models` or the background tick. A trigger that arrives while a discovery runs joins it, so two never boot
+two runtimes; the wait is discovery's own, and teardown closes the child the flight started, and a flight that is
+interrupted re-checks the abort before it writes the cache or reloads the provider. The command answers with the ids that
+arrived or left, or `no change`, as one line through §3.11's sender: one line per run, because the answer belongs to the
+run and not to the sentence. The failing request itself is never retried — the refresh is what makes the resend work. The
+refresh publishes no provider when it fails, and its own catch
 is silent, so each way it can end without a published catalogue reports itself in exactly one line. A failure reports
 `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot
 read — a null-prototype rejection and a throwing `cause` getter included, and an empty or whitespace-only reason counted
@@ -825,11 +830,13 @@ be logged without it. A notice whose surfaced sentence is prose carries its code
 the toast says what a user has to do and the log still says what to grep for.
 
 `info` is the line and the sink: nothing is wrong, so nothing interrupts a session. A repeat of the same level and
-message is dropped, and the level is part of the key, because the same sentence promoted from a warning to an error is a
-new notice. What answers "already seen" is one key set bounded at 256 entries, oldest first (`src/notices.ts`), because an
-activation lives as long as OpenCode's process does and a turn that re-renders would otherwise grow it for days; a key is
-only forgotten once the plugin has said more than a session could be told. The notifier never throws: a surface that went away mid-notice, or an emit whose registration was torn down,
-costs the line nothing (§2.4).
+message is dropped, and the level is part of the notice's identity, because the same sentence promoted from a warning to
+an error is a new notice. What answers "already seen" is one key set of notice ids, bounded at 256 entries, oldest first
+(`src/notices.ts`), because an activation lives as long as OpenCode's process does and a turn that re-renders would
+otherwise grow it for days; a key is only forgotten once the plugin has said more than a session could be told. A
+command's answer is not a repeat of anything: it belongs to the run that asked for it, so it is raised with an id of its
+own and reports every time (§3.7). The notifier never throws: a surface that went away mid-notice, or an emit whose
+registration was torn down, costs the line nothing (§2.4).
 
 The surfaced set is the two levels, at the durations OpenCode's own toasts use: an `error` for 20 s, a `warning` for 8 s.
 What is surfaced is everything the plugin raises — the settings file's ignored entries (§3.12), an option it cannot
