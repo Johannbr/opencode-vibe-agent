@@ -495,7 +495,9 @@ Four things start a refresh. Activation does, and the background tick does every
 fresh cache served can be up to about twelve hours old before the tick replaces it. A request for a model this provider
 does not hold does too, when the client submits over the server API — the desktop app, the web UI, the SDK,
 `opencode serve` — because OpenCode reports that refusal as a session failure event; the refresh that follows publishes
-the model, and the resend works. `/vibe-refresh-models` does it on demand ([Vibe commands](#vibe-commands)). The TUI and
+the model, and the resend works. `/vibe-refresh-models` does it on demand: it submits nothing to Vibe, so it runs
+whichever model the session is on, and it answers in one line — the model ids that were added or removed, `no change`,
+or the line a failed discovery wrote ([Vibe commands](#vibe-commands)). The TUI and
 `opencode run` raise no such event: the TUI refuses an unlisted model itself, before sending, and
 `opencode run -m vibe-agent/<id>` fails with nothing raised, so after adding a model on either, run the command rather
 than waiting for the tick.
