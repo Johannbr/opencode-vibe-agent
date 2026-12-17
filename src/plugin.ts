@@ -832,12 +832,18 @@ export default Plugin.define({
       // plugin runs at all (`SessionRunnerModel.select`), so the failing request cannot be
       // saved in-flight — but the resend can be. A session error that names a `vibe-agent`
       // model is the catalogue's one repair: refresh now, and the second send finds it.
+      //
+      // The handler starts or joins the flight and returns; it never waits for it (§3.7). A
+      // handler that waited would hold the subscription on the discovery it started, so an
+      // event arriving during that flight would queue behind it and discover again for
+      // nothing. What ends a flight after teardown is not this fiber but the abort the
+      // finalizer trips, which the refresh reads before it writes or reloads.
       yield* Effect.forkScoped(
         ctx.event
           .subscribe({ types: MISSING_MODEL_EVENTS })
           .pipe(
             Stream.runForEach((event) =>
-              Effect.promise(async () => {
+              Effect.sync(() => {
                 // SAFETY: the subscription names its two types, whose `data.error.message` is
                 // the string the schema declares. Another process's payload is narrowed here
                 // rather than trusted: one that is not a message is a no-op, not a
@@ -845,7 +851,7 @@ export default Plugin.define({
                 const message = (event as { data?: { error?: { message?: unknown } } }).data?.error?.message
                 if (!Schema.is(Schema.String)(message)) return
                 if (!missingModel(message)) return
-                await refreshCatalogue()
+                void refreshCatalogue()
               }),
             ),
             Effect.catchCause(() => Effect.void),
