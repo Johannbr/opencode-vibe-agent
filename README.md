@@ -249,10 +249,10 @@ What that leaves is a session whose tools are the ones OpenCode passed, and noth
 call is made inside `run_typescript`, as `await tools.mcp_opencode_host.<tool>(…)` in an `async function main()`. A
 top-level call named `mcp_opencode_host.<tool>` is refused with `unsupported top-level tool`, `search_tool_functions`
 lists them all for a query that names the server, and the session's opening note names each bridged tool by its exact
-`tools.mcp_opencode_host.<tool>` call name and puts the Vibe builtin it replaces beside it. Every OpenCode tool is
-bridged, including the ones `vibe` mode withholds because Vibe has an equivalent, so `read`, `write`, `edit`, `grep`,
-`glob`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent` and `execute` are all OpenCode's
-own code, renderers and permission rules — plus `list` on a host that offers it.
+`tools.mcp_opencode_host.<tool>` call name and writes the Vibe builtin beside the bridged tool that replaces it. Every
+OpenCode tool is bridged, including the ones `vibe` mode withholds because Vibe has an equivalent, so `read`, `write`,
+`edit`, `grep`, `glob`, `shell`, `webfetch`, `websearch`, `todowrite`, `question`, `skill`, `subagent` and `execute` are
+all OpenCode's own code, renderers and permission rules — plus `list` on a host that offers it.
 
 #### Long calls, asks and wakes
 
