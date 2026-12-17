@@ -466,10 +466,10 @@ export const VIBE_IDENTITY =
  *
  * The skill tail follows the same call form: the bridged `skill` is reached inside a
  * `run_typescript` program like every other bridged tool, and it takes the catalogue's `<id>`, so
- * the tail carries both the call and the argument. The `"opencode"` half is the ACP-declared
- * server's `model_access: 'programmatic'`, a property of the server rather than of the environment
- * fence (`docs/upstream/acp-mcp-model-access.md`). One `"vibe"`-mode live session on 3.2.4 confirms
- * it: the `skill({ id })` and `subagent` it called ran from inside a program.
+ * the tail carries both the call and the argument. That form holds in both modes, because
+ * `model_access: 'programmatic'` belongs to the server rather than to the environment fence
+ * (`docs/upstream/acp-mcp-model-access.md`); observed live in `"opencode"` mode and in one
+ * `"vibe"`-mode session on 3.2.4.
  *
  * The prefix is derived from the server name, so a renamed bridge cannot leave the note
  * naming tools that do not exist.
