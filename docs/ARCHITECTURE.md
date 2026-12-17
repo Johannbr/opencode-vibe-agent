@@ -652,8 +652,10 @@ shows its own `Model unavailable` toast, sends no request and raises no session 
 `/vibe-refresh-models` or the background tick. A trigger that arrives while a discovery runs joins it, so two never boot
 two runtimes; the wait is discovery's own, and teardown closes the child the flight started, and a flight that is
 interrupted re-checks the abort before it writes the cache or reloads the provider. The command answers with the ids that
-arrived or left, or `no change`, as one line through §3.11's sender: one line per run, because the answer belongs to the
-run and not to the sentence. The failing request itself is never retried — the refresh is what makes the resend work. The
+arrived or left, or `no change`, through §3.11's sender, on the surfaces that can show a notice and in the log a surface
+replays — never as a line of this plugin's own log: a run that failed reports the line the refresh already wrote, and one
+that moved nothing writes nothing at all, so one failure stays one line however many runs report it. Every run still
+answers, because the answer belongs to the run and not to the sentence. The failing request itself is never retried — the refresh is what makes the resend work. The
 refresh publishes no provider when it fails, and its own catch
 is silent, so each way it can end without a published catalogue reports itself in exactly one line. A failure reports
 `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot
@@ -844,7 +846,8 @@ What is surfaced is everything the plugin raises — the settings file's ignored
 honour, a runtime that is missing or too old, a discovery that failed or found nothing, a catalogue that could not be
 written, the containment opt-in (§3.5), a bridge or skill that could not be registered (§4.6), a credential refusal
 a session raises (§5), and the answer to a catalogue refresh a user asked for (§3.7) — a result, raised at the warning
-level because `info` is the line and the sink and a command's answer has to reach the user who ran it. A surface that
+level because `info` is the line and the sink and a command's answer has to reach the user who ran it. That answer is the
+one notice that is only surfaced: it carries no line, because the failure it reports was written when it happened (§3.7). A surface that
 cannot be reached — an older host, a registration the rpc domain refused — costs
 the toast and not the line, and says so once as `notices.unavailable`.
 

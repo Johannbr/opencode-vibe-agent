@@ -46,8 +46,10 @@ export interface NoticeOptions {
   /**
    * The log line, when it has to say more than the surfaced sentence does — the event code a
    * report is grepped by, in front of the message a user reads. Absent is the message itself.
+   * `false` writes no line at all: a command's answer is what the surfaces show, and the
+   * failure it reports is a line discovery already wrote (§3.7, §3.11).
    */
-  readonly line?: string
+  readonly line?: string | false
   /**
    * Whether this call is its own notice even when an earlier one said the same words: a
    * command's answer is about the run that just happened, so it reports every time (§3.7).
@@ -82,7 +84,9 @@ export class Notifier {
   /**
    * Whether this notice was the first of its kind. A repeat is not written, not sunk and not
    * shown: the first one already said it, and §3.11 answers for exactly one line per reason.
-   * An answer is not a repeat of anything, so it is written, sunk and shown every time.
+   * An answer is not a repeat of anything, so it is sunk and shown every time — and written
+   * unless the caller asked for no line, which is how a command's answer reaches the surfaces
+   * without writing a second line for a failure discovery already logged (§3.7).
    *
    * This never throws. The surface and the sink belong to other parts of the host — a toast
    * raised from a disposed TUI, or an emit from an rpc that was torn down, must cost the log
@@ -92,7 +96,7 @@ export class Notifier {
     const repeated = options.again === true
     const entry = repeated ? this.#answer(level, message) : notice(level, message)
     if (!repeated && !this.#accept(entry.id)) return false
-    this.#write(`[vibe-agent] ${options.line ?? message}`)
+    if (options.line !== false) this.#write(`[vibe-agent] ${options.line ?? message}`)
     this.#emit(entry)
     this.#toast(NOTICE_TITLE, level, message)
     return true

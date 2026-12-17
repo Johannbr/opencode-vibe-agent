@@ -898,7 +898,7 @@ describe("the catalogue command", () => {
     return { raised, refresh: { run: async () => diff, raise: (notice) => raised.push(notice) } }
   }
 
-  test("it refreshes without submitting a prompt, and answers with one line", async () => {
+  test("it refreshes without submitting a prompt, and answers with the ids that moved", async () => {
     // The model a session is on is exactly the one that can be missing, so a command that
     // submitted anything would fail the same way the request did. The answer is the diff.
     const { domain, added } = recordingCommands()
@@ -910,11 +910,7 @@ describe("the catalogue command", () => {
     await Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "   " }, delivery: "steer" }))
     expect(submitted).toEqual([])
     expect(raised).toEqual([
-      {
-        level: "warning",
-        message: "models added: deepseek-v4-1-flash-1017; models removed: zai-glm-5-3-flash",
-        line: "catalog.refresh models added: deepseek-v4-1-flash-1017; models removed: zai-glm-5-3-flash",
-      },
+      { level: "warning", message: "models added: deepseek-v4-1-flash-1017; models removed: zai-glm-5-3-flash" },
     ])
   })
 
@@ -923,7 +919,7 @@ describe("the catalogue command", () => {
     // user reads when the list is current, and the failure is the sentence the refresh
     // already raised — the same one, said again as the command's own answer.
     for (const [description, diff, expected] of [
-      ["nothing moved", { added: [], removed: [] }, { level: "warning", message: "no change", line: "catalog.refresh no change" }],
+      ["nothing moved", { added: [], removed: [] }, { level: "warning", message: "no change" }],
       [
         "discovery failed",
         { added: [], removed: [], failure: "discovery.failed stopped" },
@@ -940,10 +936,11 @@ describe("the catalogue command", () => {
     }
   })
 
-  test("every run answers, even with the answer a flight already raised", async () => {
+  test("every run answers, and a failure the refresh logged stays one line", async () => {
     // The answer is about the run that just happened (§3.7), so it is not the repeat §3.11
-    // drops: a user who runs the command twice with nothing changed reads two answers, and
-    // the failure a flight already reported is still the command's own line.
+    // drops: a user who runs the command twice with nothing changed reads two answers. It is
+    // shown rather than written, because every outcome it reports is either a failure the
+    // refresh already logged or a fact about the catalogue (§3.11).
     const lines: string[] = []
     const published: string[] = []
     const channel = new NoticeChannel()
@@ -966,14 +963,14 @@ describe("the catalogue command", () => {
       Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "" }, delivery: "steer" }))
     await run()
     await run()
-    expect(lines).toEqual(["[vibe-agent] catalog.refresh no change", "[vibe-agent] catalog.refresh no change"])
+    expect(lines).toEqual([])
     expect(published).toEqual(["no change", "no change"])
-    // The refresh raised this one itself, and the command answers with the same sentence: one
-    // more line and one more notice on its way to a surface, because it answers a run of its own.
+    // The refresh raises the failure itself, and the command answers with the same sentence:
+    // the log keeps the one line, and a second notice reaches the surface that shows it.
     notifier.notify("error", "discovery.failed stopped")
     diff = { added: [], removed: [], failure: "discovery.failed stopped" }
     await run()
-    expect(lines.slice(2)).toEqual(["[vibe-agent] discovery.failed stopped", "[vibe-agent] discovery.failed stopped"])
+    expect(lines).toEqual(["[vibe-agent] discovery.failed stopped"])
     expect(published.slice(2)).toEqual(["discovery.failed stopped", "discovery.failed stopped"])
   })
 })

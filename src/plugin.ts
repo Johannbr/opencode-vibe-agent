@@ -1357,11 +1357,10 @@ export function catalogueDiff(before: readonly CatalogModel[], after: readonly C
   return { added, removed }
 }
 
-/** One line for a surface, and the log code in front of it when it is prose (§3.11). */
+/** What a command answers with: one sentence, at the level it is raised (§3.11). */
 export interface CommandNotice {
   readonly level: NoticeLevel
   readonly message: string
-  readonly line?: string
 }
 
 /**
@@ -1369,7 +1368,9 @@ export interface CommandNotice {
  *
  * A failure keeps the sentence the refresh already raised, unchanged: that is the line the
  * host's log holds, so the command's answer is the same notice rather than a second wording
- * of one problem (§3.11, which the answer is raised through rather than deduped by).
+ * of one problem (§3.11, which the answer is raised through rather than deduped by). It
+ * carries no code of its own, because the answer writes no line: every outcome it reports is
+ * either that failure or a fact about the catalogue.
  *
  * shortcut: the surfaced set is warnings and errors, so a successful refresh is raised as a
  * warning; the toast is what a user who just ran the command is waiting for. Upgrade when the
@@ -1380,8 +1381,7 @@ export function catalogueNotice(diff: CatalogueDiff): CommandNotice {
   const moved: string[] = []
   if (diff.added.length > 0) moved.push(`models added: ${diff.added.join(", ")}`)
   if (diff.removed.length > 0) moved.push(`models removed: ${diff.removed.join(", ")}`)
-  const message = moved.length === 0 ? "no change" : moved.join("; ")
-  return { level: "warning", message, line: `catalog.refresh ${message}` }
+  return { level: "warning", message: moved.length === 0 ? "no change" : moved.join("; ") }
 }
 
 /** What the catalogue command does for the plugin: run the refresh, then say what it found. */
@@ -1399,15 +1399,16 @@ export interface CommandRefresh {
  * Raises one command answer through the sender every notice goes through (§3.11).
  *
  * A command answer is about the run that just happened, so it reports every time: running the
- * command twice with nothing changed reads two lines, and the failure a flight already raised
- * is still the command's own answer rather than the repeat §3.11 drops (§3.7).
+ * command twice with nothing changed reads two answers, and the failure a flight already
+ * raised is still the command's own answer rather than the repeat §3.11 drops (§3.7).
+ *
+ * It is shown rather than written, because it repeats no fact of its own: the failure it
+ * reports is the line the refresh wrote when it happened, and the answer is what a surface
+ * tells the user who asked. One failure stays one log line however many runs report it.
  */
 export function commandRaise(notifier: Pick<Notifier, "notify">): (notice: CommandNotice) => void {
   return (notice) => {
-    notifier.notify(notice.level, notice.message, {
-      ...(notice.line === undefined ? {} : { line: notice.line }),
-      again: true,
-    })
+    notifier.notify(notice.level, notice.message, { line: false, again: true })
   }
 }
 
