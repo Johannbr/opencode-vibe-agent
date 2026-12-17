@@ -770,21 +770,27 @@ can reach the server. That is the channel, and the plugin registers exactly two 
   activation is not blind to what came before it.
 
 Both surfaces read those two and nothing else. The TUI is one; the desktop app is the other, and its entry is not a
-module the app imports. It is a prebuilt CommonJS `./gui-experimental` bundle the app evaluates as text once per window
-(`@opencode/plugin/dist/host.js`, `Host.resolve`, which accepts only a `.cjs`/`.js` file), which is why
-`src/gui-experimental.cjs` is hand-written JavaScript that inlines the contract instead of importing it. A focused window
-shows a toast (`ctx.toast.show({ title, description, variant })`, where a `warning` takes the neutral `default` tone
-because `error` is for something that failed); an unfocused one sends a system notification
-(`ctx.attention.notify({ id, title, message, variant })`), which the app shows once per id across its windows — and the
-id is a digest of the notice, so two windows replaying one log notify once rather than twice.
+module the app imports. `exports["./gui-experimental"]` names a Psychoscript plugin folder: `plugin.toml` in
+`src/gui-experimental/`, beside the `init.js` window half the manifest hands over. `@opencode/plugin` resolves that
+subpath and classifies a target whose basename is `plugin.toml` as `psychoscript` (`dist/host.js`, `Host.resolve`, 2.6.0),
+then evaluates `init.js` once per window with the plugin API in scope under contract 1.21. It is hand-written JavaScript
+with no build step, requiring nothing but that API, and it inlines the contract's ids and shapes instead of importing
+them. OpenCode 2.4.2 and 2.5.x read only the CommonJS bundle form, so a desktop app on either loads no notices from this
+package; the TUI takes its own path and is unaffected. A toast is `Toast.Show({ title, description, variant, duration })`,
+where a `warning` takes the neutral `default` tone because `error` is for something that failed. The notification is
+`Notifications.Notify({ id, title, body, variant })`, which the host shows while that window is not in front and
+deduplicates by id across its windows; the id is a digest of the notice, so two windows replaying one log notify once
+rather than twice. Nothing here reads a focus boolean, because 1.21 publishes none for a window: `Editor.Focused` is a
+text field's, `Layout.RegionFocused` the side region's, and `App.VisibilityChanged` hide and minimize. What asking both
+surfaces costs is a toast that stays up unseen in a window out of front, which is the case the notification covers.
 
-The client that carries the stream is read from `ctx` at every use, never captured: the host hands a window a new one
-after its server restarts (`@opencode/plugin/dist/gui/core.d.ts`, `BaseContext.client` — "read it where you call it"),
-and a subscription belongs to the client it was made on. A bundle with no owner of its own cannot follow `ctx.servers`,
-which is the reactive reading a TUI plugin would use, so the change is noticed wherever the window already touches the
-stream: at setup, on the last frame the old client delivers, and once a replay resolves. The new client is subscribed and
-asked for its log, and the ids this window has already shown survive the move, so the replay that covers the gap does not
-show one problem twice.
+The server that carries the stream is read from `ctx` at every use, never captured: `Server` reaches the server of the
+session or draft the window shows, so a tab switched to another server's session reads a different one
+(`AppServices.Server`). The stream follows that move and the log does not, so `Servers.Changed` is what announces it:
+`Servers.Current()` answers the key, a key this window has already asked for is not asked again, and the ids it has
+already shown survive the move, so the replay that covers the gap shows one problem once. An answer that is not a whole
+log — a rejection, or the `404` a server whose half has not registered `pending` yet answers — costs the replay, not the
+stream: the key is forgotten, and the next notice or change asks again.
 
 One notice, one wording. The resolution failure is the case that forced the rule: activation raises it, and so does the
 TUI when it cannot reach activation, and two sentences for one missing runtime read as two problems. `runtimePlaceholder`
