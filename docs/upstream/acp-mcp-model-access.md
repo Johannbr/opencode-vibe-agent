@@ -38,8 +38,9 @@ functions, and the model's own tool list still offers `read_file`, `write_file`,
 `run_typescript` and `search_tool_functions`: a call to one of the first five is denied per call (`tool_denied`,
 [#1552](https://github.com/mistralai/mistral-vibe/issues/1552)). A top-level call named after a declared tool is refused
 above the denylist's gate — `unsupported top-level tool "mcp_opencode_host.skill"` — whichever of the server's tools it names.
-`search_tool_functions` does find them under the fence: a query naming the server returns all of them, and a query like
-`read file` ranks Vibe's own `file_system.*` above them. The route the client can rely on is the program: a
+`search_tool_functions` does find them under the fence: a query naming the server returns all of them, and a generic
+query like `read file` puts Vibe's own denied `file_system.read_file` first and interleaves the rest — `mcp_opencode_host.read`,
+`file_system.edit`, `file_system.bash`, `mcp_opencode_host.edit`. The route the client can rely on is the program: a
 `run_typescript` call whose `code` awaits `tools.mcp_opencode_host.<tool>(args)` inside an `async function main()`, which
 it can only put in a system message or a prompt.
 

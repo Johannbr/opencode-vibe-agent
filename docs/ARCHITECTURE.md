@@ -1057,7 +1057,8 @@ first call went to a Vibe builtin and came back `tool_denied`. A note that named
 call was refused by Vibe's own dispatcher with `unsupported top-level tool "mcp_opencode_host.<tool>"` (`error.code:
 "invalid_tool_call"`), in every fresh session on 3.2.3 and 3.2.4 (the 0.5.1 live runs, 2026-12-17), and the calls that
 ran were `run_typescript` programs awaiting the tool on `tools`. `search_tool_functions` does list them — a query that names the server returns all twelve
-— while a query like `read file` ranks Vibe's own `file_system.*` above the bridged ones, which is why the note spends
+— while a generic query like `read file` puts Vibe's own denied `file_system.read_file` first and interleaves the rest
+(`mcp_opencode_host.read`, `file_system.edit`, `file_system.bash`, `mcp_opencode_host.edit`), which is why the note spends
 no step on a lookup: the names are already in it. The five builtins are what Vibe 3.2.x still lists to the model whatever
 the six `OPENCODE_TOOL_ENV` levers say (Q1, Q8,
 [mistral-vibe#1552](https://github.com/mistralai/mistral-vibe/issues/1552)), and the levers deny them per call; a
