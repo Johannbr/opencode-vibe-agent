@@ -29,8 +29,10 @@ Vibe home.
 
 ## Requirements
 
-- **OpenCode V2**, built against `@opencode/plugin` 2.4.2 and the AI SDK `LanguageModelV3` interface.
-- **The official `vibe-acp` runtime, 3.2.2 or newer**, installed and signed in. The plugin never downloads it. A missing
+- **OpenCode V2**, built against `@opencode/plugin` 2.6.0 and the AI SDK `LanguageModelV3` interface. It works on
+  2.4.2 and later; the desktop app shows this plugin's notices from 2.6.0 on ([The startup notice](#the-startup-notice)).
+- **The official `vibe-acp` runtime, 3.2.2 or newer** (3.2.3 and 3.2.4 are the versions this line is tested on),
+  installed and signed in. The plugin never downloads it. A missing
   or older runtime does not fail activation: the provider registers one placeholder model (`vibe-not-installed` /
   `vibe-outdated`) whose reply is the command that fixes it. Keep this install your own: `uv tool install mistral-vibe`
   puts `vibe-acp` in `~/.local/bin`, and another application's managed copy is upgraded on that application's schedule.
@@ -374,11 +376,20 @@ the same place. A usable runtime and a clean file say nothing at all.
 A warning the server raises reaches both surfaces. The server part has no surface of its own and cannot publish the
 TUI's own toast event, so it publishes its notices over its own RPC instead: the TUI calls `pending` once at startup and
 subscribes to `rpc.opencode-vibe-agent.notice`, shows one `error` or `warning` toast per notice, and drops a problem the
-server already reported rather than wording it a second time. The desktop app does the same through
-`exports["./gui-experimental"]` (`src/gui-experimental.cjs`): a focused window gets a toast, an unfocused one a system
-notification, once per notice across every window. The GUI entry is the reason the plugin declares the id
-`opencode-vibe-agent`: the app refuses a plugin id that is `opencode` or nests under it, and the plugin used to declare
-`opencode.vibe-agent`.
+server already reported rather than wording it a second time.
+
+The desktop app reads the same two, through a GUI plugin the package ships: `src/gui-experimental/plugin.toml`, and the
+`init.js` window half the manifest hands over, published as `exports["./gui-experimental"]`. A notice shows once per
+problem, and the host decides what it looks like: the window shows a toast, and the host shows a system notification
+while that window is not in front (`Notifications.Notify`, "shows a notification when the window is not in front"), so
+nothing here reads a focus boolean. Pending notices are replayed when a window starts, and when it moves to a server it
+has not asked yet, and an id already shown is not shown a second time, so the replay that covers the move leaves one
+toast for one problem. An `info` notice is a log line and never a toast. That manifest is OpenCode 2.6.0's format: 2.4.2 and 2.5.x
+read only a CommonJS bundle from that subpath and load no notices from this package, so on a desktop app of either, the
+TUI is where this plugin's notices appear.
+
+The GUI entry is the reason the plugin declares the id `opencode-vibe-agent`: the app refuses a plugin id that is
+`opencode` or nests under it, and the plugin used to declare `opencode.vibe-agent`.
 
 Both surfaces also word the one notice they can raise themselves — a runtime that is missing or too old — with the same
 sentence the server uses, so one problem is one toast. What the id change costs is stated in the
@@ -1143,8 +1154,8 @@ Every one of those lines is also a toast on the surface that is running, and so 
 ([The startup notice](#the-startup-notice)): the TUI shows what the server replayed or published — the settings file's
 ignored entries, an option it cannot honour, a runtime that is missing or too old, a discovery or catalogue failure, the
 containment opt-in, a bridge or skill that could not be registered, a credential refusal — plus what it reads itself at
-startup. An `error` stays up 20 s and a `warning` 8 s. In the desktop app a focused window shows a toast and an
-unfocused one a system notification. An `info` notice is never a toast.
+startup. An `error` stays up 20 s and a `warning` 8 s. In the desktop app a window shows a toast, and the host shows a system
+notification while that window is not in front. An `info` notice is never a toast.
 
 One line is printed at every activation whatever `VIBE_AGENT_DEBUG` says: `runtime.resolved <binary> v<version>`, or
 `runtime.placeholder` with the failure. The catalogue reports itself as well, because an activation that offers no model
