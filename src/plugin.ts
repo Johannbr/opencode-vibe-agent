@@ -793,6 +793,23 @@ export default Plugin.define({
       } else {
         warm()
       }
+      // The TTL that guards activation guards the running process too: a host that lives
+      // for days keeps serving the catalogue it discovered on the first second of the
+      // first one otherwise, and a model the runtime added meanwhile stays unreachable
+      // (§3.7). One discovery per CATALOG_TTL_MS, through the same flight, inside this
+      // scope: teardown interrupts the sleep, and a discovery it started is closed by the
+      // abort above. Without a runtime there is nothing to discover, and the placeholder
+      // stays until a reload.
+      if (runtime !== undefined) {
+        yield* Effect.forkScoped(
+          Effect.forever(
+            Effect.gen(function* () {
+              yield* Effect.sleep(CATALOG_TTL_MS)
+              yield* Effect.promise(() => refreshCatalogue())
+            }),
+          ),
+        )
+      }
     }).pipe(Effect.orDie),
 })
 
