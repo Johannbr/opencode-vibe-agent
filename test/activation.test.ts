@@ -469,8 +469,8 @@ describe("a publish that fails part way", () => {
         // was paid for by one and a reload that failed by two.
         expect(rig.published, description).toEqual([[], DISCOVERED.map((model) => model.id)])
         expect(rig.reloads, description).toBe(expected.reloads)
-        // Neither answer may be "no change": the first run republished what the failure left owed,
-        // and the second has nothing left to publish.
+        // The first answer may not be "no change": that run republished what the failure left
+        // owed, and the second has nothing left to publish.
         expect(answers, description).toEqual([`models added: ${DISCOVERED[0]!.id}`, "no change"])
       } finally {
         rmSync(fixture.stateDir, { recursive: true, force: true })
