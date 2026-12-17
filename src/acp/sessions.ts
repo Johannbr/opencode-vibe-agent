@@ -1372,7 +1372,8 @@ function catchUpOf(
  * the request — the prompt carries user messages after every one it holds, the message
  * being sent at least — leaves nothing after that edge, so every answer in it was rendered;
  * cutting at the history's own last user message would record none of them and the next
- * turn would send the same answers again.
+ * turn would send the same answers again. A history that ends on a stored user message
+ * places that edge itself, so both cuts are the same one.
  *
  * When the host's request messages carry their stored ids, only the ids this plugin can
  * see in both are recorded — a message the request no longer renders was never delivered,
@@ -1383,8 +1384,8 @@ function seedCarried(
   promptUsers: ReadonlyArray<string>,
   promptIds: ReadonlySet<string>,
 ): string[] {
-  const stored = renderedUsersOf(history)
-  const lags = usersPrefix(stored, promptUsers, true)
+  const tail = history[history.length - 1]
+  const lags = tail !== undefined && !storedUser(tail) && usersPrefix(renderedUsersOf(history), promptUsers, true)
   const last = lags ? history.length - 1 : lastUserAt(history)
   if (last < 0) return []
   const carried = foreignOf(history.slice(0, last + 1))
