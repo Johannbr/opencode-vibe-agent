@@ -471,6 +471,16 @@ export default Plugin.define({
       const runtime = resolved.runtime
       const cached = runtime === undefined ? undefined : yield* Effect.promise(() => readCache(ctx, runtime))
       let catalog: CatalogModel[] = resolved.runtime === undefined ? placeholders(resolved) : [...(cached?.models ?? [])]
+      // What the provider is known to serve: the last list a reload applied, or the one this
+      // activation publishes before any flight runs. Kept apart from `catalog`, which a flight
+      // fills with the list it is publishing, so an answer is measured against a list a user could
+      // actually select rather than one that is only in the row (§3.7).
+      let serving: CatalogModel[] = [...catalog]
+      // A reload the publish step still owes. A reload that failed after the write keeps the
+      // discovered list in the closure, so the next discovery measures no change; without this
+      // flag nothing would ever publish that list and the host would serve the old one until the
+      // next process (§3.7).
+      let reloadOwed = false
       // What this runtime accepts, as its own `initialize` reported it. A cache
       // written before the flag existed is text-only until discovery runs again.
       let image = cached?.image === true
@@ -767,7 +777,7 @@ export default Plugin.define({
           notifier.notify("error", line)
           return { added: [], removed: [], failure: line }
         }
-        const moved = catalogueDiff(catalog, next.row.models)
+        const moved = catalogueDiff(serving, next.row.models)
         // The transform publishes whatever these hold when `reload()` runs it, and the reload
         // below is that moment: the row this flight is publishing has to be the activation's
         // before the reload, not after it. Assigned afterwards, a cold start publishes the empty
@@ -806,7 +816,15 @@ export default Plugin.define({
             // exists to prevent, while a row written after it is read by the next process and
             // never by a generation that is being disposed (§3.7).
             if (discovery.signal.aborted) return
-            if (next.changed) yield* ctx.provider.reload()
+            if (next.changed || reloadOwed) {
+              // A reload the last flight owed happens here even though this discovery measured no
+              // change: the list is in the row and in the closure, and this is the one step that
+              // publishes it (§3.7).
+              yield* ctx.provider.reload()
+              // The reload ran, so this activation serves the list the row names and owes nothing.
+              serving = [...next.row.models]
+              reloadOwed = false
+            }
           }),
         )
         if (Exit.isFailure(published) && (Cause.hasFails(published.cause) || Cause.hasDies(published.cause))) {
@@ -815,14 +833,17 @@ export default Plugin.define({
           // A row that never reached storage leaves a list this activation cannot serve, so the
           // list it served before goes back and the next flight measures the same change instead
           // of finding nothing to do and never republishing (§3.7). A reload that failed after the
-          // write keeps the discovered list: that is the list the stored row names, the one the
-          // next activation reads, and the one a host that threw after applying the transform is
-          // already serving — rolled back, a later discovery of exactly the old list would find
-          // nothing changed and publish nothing.
+          // write keeps the discovered list: that is the list the stored row names and the one the
+          // next activation reads, and a host that threw before applying the transform still serves
+          // the list this flight replaced, so the reload is owed rather than lost. Rolled back
+          // instead, a later discovery of exactly the old list would find nothing changed and
+          // publish neither list.
           if (!stored) {
             catalog = served.catalog
             image = served.image
             limits = served.limits
+          } else {
+            reloadOwed = true
           }
           return { added: [], removed: [], failure: line }
         }

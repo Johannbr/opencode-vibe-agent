@@ -22,8 +22,8 @@ import type { PluginOptions } from "@opencode/plugin"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import { Cause, Effect, Exit, Stream } from "effect"
-import plugin from "../src/plugin.ts"
-import { PRESTART_REFUSAL } from "../src/config.ts"
+import plugin, { type CommandDraft, type CommandEntry } from "../src/plugin.ts"
+import { PRESTART_REFUSAL, REFRESH_COMMAND, STORAGE_CATALOG } from "../src/config.ts"
 import { LOG_FILE, logDirectory } from "../src/log.ts"
 import { NOTICE_TITLE, NOTICES_RPC, noticeId, type Notice, type PendingOutput } from "../src/notices.ts"
 import { AGENT, waitFor } from "./lib/harness.ts"
@@ -70,6 +70,24 @@ function host<T>(fake: PluginOptions): T {
   return fake as T
 }
 
+/** The two refusals a case makes the host's publish throw, one per step it can fail at. */
+const WRITE_REFUSED = "the row's write was refused"
+const RELOAD_REFUSED = "the reload was refused"
+
+/**
+ * What a case makes the host fail at, once, and where the commands activation registers land
+ * (ARCHITECTURE §3.7). One seam for both steps the publish takes, because what a case decides is
+ * the step that failed, not how each rig is wired.
+ */
+interface HostSeams {
+  /** The catalogue row's write is refused the first time a flight attempts it. */
+  readonly failWriteOnce?: boolean
+  /** The reload is refused the first time a flight attempts it, before the transform runs. */
+  readonly failReloadOnce?: boolean
+  /** The command entries activation registers, in the order it adds them. */
+  readonly commands?: CommandEntry[]
+}
+
 /**
  * The host's provider domain, as far as a publish is concerned: `transform` keeps the callback and
  * `reload()` re-runs every kept callback, which is where the catalogue a provider serves comes
@@ -78,13 +96,16 @@ function host<T>(fake: PluginOptions): T {
 interface ProviderRig {
   /** One entry per transform run: the model ids that run handed the editor. */
   readonly published: string[][]
+  /** How many `reload()` calls the flights made: one attempt each, whatever it did. */
+  readonly reloads: number
   readonly domain: Plugin.Context["provider"]
 }
 
 /** A provider domain that answers what the host answers, and records each run's model ids. */
-function providerRig(): ProviderRig {
+function providerRig(seams: HostSeams = {}): ProviderRig {
   const callbacks: Array<(editor: ProviderEditor) => void> = []
   const published: string[][] = []
+  let reloads = 0
   const run = () => {
     const added: string[] = []
     // The members `publishProvider` does not read stay empty: this rig stands for one publish,
@@ -102,6 +123,9 @@ function providerRig(): ProviderRig {
   }
   return {
     published,
+    get reloads() {
+      return reloads
+    },
     domain: {
       // The host derives the table on the next read rather than inside `transform`, so a run
       // here is the activation's first publish: the catalogue it starts on.
@@ -111,7 +135,12 @@ function providerRig(): ProviderRig {
           run()
           return { dispose: Effect.void }
         }),
-      reload: () => Effect.sync(run),
+      reload: () =>
+        Effect.sync(() => {
+          reloads += 1
+          if (seams.failReloadOnce === true && reloads === 1) throw new Error(RELOAD_REFUSED)
+          run()
+        }),
       // A publish reads neither: the table those answer is the host's own, and this rig stands
       // for the one callback a publish goes through.
       list: () => unreached("provider.list"),
@@ -124,16 +153,29 @@ function providerRig(): ProviderRig {
  * A host context with the members activation reads. `rpc` is left undefined unless the case gives
  * one, which is the first case's whole point: activation may not need an `rpc` group. `provider`
  * is the host's provider state for a case whose point is what a reload publishes; the others need
- * only a `transform` that answers a registration.
+ * only a `transform` that answers a registration. `seams` is what a case makes the host refuse,
+ * and where the commands activation registers are kept.
  */
-function context(options: PluginOptions, rpc?: Domain, provider?: Plugin.Context["provider"]): Plugin.Context {
+function context(
+  options: PluginOptions,
+  rpc?: Domain,
+  provider?: Plugin.Context["provider"],
+  seams: HostSeams = {},
+): Plugin.Context {
   const rows = new Map<string, unknown>()
+  let writes = 0
   return host<Plugin.Context>({
     options,
     location: { directory: process.cwd() },
     storage: {
       get: (key: string) => Effect.sync(() => rows.get(key)),
-      set: (key: string, value: unknown) => Effect.sync(() => void rows.set(key, value)),
+      set: (key: string, value: unknown) =>
+        Effect.sync(() => {
+          if (key !== STORAGE_CATALOG) return void rows.set(key, value)
+          writes += 1
+          if (seams.failWriteOnce === true && writes === 1) throw new Error(WRITE_REFUSED)
+          rows.set(key, value)
+        }),
       remove: (key: string) => Effect.sync(() => void rows.delete(key)),
     },
     session: {
@@ -148,7 +190,13 @@ function context(options: PluginOptions, rpc?: Domain, provider?: Plugin.Context
     skill: { transform: registration },
     provider: provider ?? { transform: registration, reload: () => Effect.void },
     aisdk: { hook: registration },
-    command: { transform: registration },
+    command: {
+      transform: (callback: (draft: CommandDraft) => void) =>
+        Effect.sync(() => {
+          callback({ add: (entry: CommandEntry) => seams.commands?.push(entry) })
+          return { dispose: Effect.void }
+        }),
+    },
     event: { subscribe: () => Stream.empty },
     // Activation reads `register` off the domain and nothing else of the client methods
     // `RpcDomain` carries, so this is the whole of what a case supplies.
@@ -352,6 +400,85 @@ describe("the catalogue a cold activation discovers", () => {
       // A fixture this case made is this case's to remove: the run root's janitor
       // (`test/lib/temp-root.ts`) would keep it until the whole run ends.
       rmSync(fixture.stateDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("a publish that fails part way", () => {
+  test("only the step that failed decides what the next refresh does", async () => {
+    // Two steps can fail after a discovery: the row's write, and the reload that publishes the
+    // list the row now names (ARCHITECTURE §3.7). A write that failed leaves a list this
+    // activation cannot serve, so the next refresh measures the same change and writes and
+    // reloads again; a reload that failed after the write keeps the discovered list, so the next
+    // discovery measures no change at all and the reload it still owes is the only thing left to
+    // do. Without that, the provider serves the old list until the next process and every later
+    // trigger answers "no change" while the model stays missing.
+    for (const [description, seam, expected] of [
+      ["the row's write was refused", { failWriteOnce: true }, { reloads: 1 }],
+      ["the reload was refused after the write", { failReloadOnce: true }, { reloads: 2 }],
+    ] as const) {
+      rmSync(settingsFile, { force: true })
+      const fixture = discoveryFixture()
+      const notices = domain()
+      const commands: CommandEntry[] = []
+      const seams: HostSeams = { ...seam, commands }
+      const rig = providerRig(seams)
+      const first = written.length
+      const answers: string[] = []
+      try {
+        const exit = await Effect.runPromiseExit(
+          Effect.scoped(
+            Effect.gen(function* () {
+              yield* plugin.effect(
+                context(
+                  { binary: process.execPath, args: fixture.args, prestart: false, hostTools: null },
+                  notices.domain,
+                  rig.domain,
+                  seams,
+                ),
+              )
+              // Activation forked the flight that failed. The two runs after it are the refresh
+              // that follows a failed publish and the one after that: the command is the trigger
+              // a user has, and it joins whatever flight is running.
+              yield* Effect.promise(() =>
+                waitFor(
+                  () =>
+                    written.slice(first).some((line) => line.startsWith("[vibe-agent] catalog.failed "))
+                      ? true
+                      : undefined,
+                  20_000,
+                ),
+              )
+              yield* Effect.promise(settled)
+              const entry = commands.find((command) => command.name === REFRESH_COMMAND.name)
+              if (entry === undefined) throw new Error("vibe-refresh-models was not registered")
+              for (let run = 0; run < 2; run += 1) {
+                answers.push(
+                  yield* Effect.promise(async () => {
+                    const before = (await notices.pending()).notices.length
+                    await Effect.runPromise(
+                      entry.execute({ sessionID: "session-1", prompt: { text: "" }, delivery: "steer" }),
+                    )
+                    return (await notices.pending()).notices.slice(before).at(-1)?.message ?? ""
+                  }),
+                )
+              }
+            }),
+          ),
+        )
+
+        expect(exit._tag, description).toBe("Success")
+        // What the provider serves afterwards: the discovered list, published by a reload the
+        // refresh after the failure made. One reload attempt per publish, so a write that failed
+        // was paid for by one and a reload that failed by two.
+        expect(rig.published, description).toEqual([[], DISCOVERED.map((model) => model.id)])
+        expect(rig.reloads, description).toBe(expected.reloads)
+        // Neither answer may be "no change": the first run republished what the failure left owed,
+        // and the second has nothing left to publish.
+        expect(answers, description).toEqual([`models added: ${DISCOVERED[0]!.id}`, "no change"])
+      } finally {
+        rmSync(fixture.stateDir, { recursive: true, force: true })
+      }
     }
   })
 })
