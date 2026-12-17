@@ -641,9 +641,15 @@ reply that never arrives leaves no model switched behind — unless the host sto
 connection and has the restore rejected at once, and a host abort must not wait. A restore the runtime refuses costs that
 round trip and one `discovery.restore` line, never the catalogue; when discovery itself failed, or the teardown did, the
 sentence rides the `discovery.failed` line ahead of the reason, which is the discovery's failure or the tree not being
-proven gone. `CATALOG_VERSION` is bumped whenever the shape
-changes, so a cache
-written without limits is discarded instead of served. The refresh publishes no provider when it fails, and its own catch
+proven gone. `CATALOG_VERSION` is bumped whenever the shape changes, so a cache written without limits is discarded
+instead of served. `CATALOG_TTL_MS` bounds the running process as much as
+activation: the activation's own scope re-discovers every six hours, through the same path, and every trigger reaches one
+flight at a time — activation, that tick, `/vibe-refresh-models`, and the `session.step.failed` or
+`session.execution.failed` error OpenCode publishes with `Model unavailable: vibe-agent/<id>` when a request names a model
+this provider does not hold. A trigger that arrives while a discovery runs joins it, so two never boot two runtimes; the
+wait is discovery's own, and teardown closes the child the flight started. The command answers with the ids that arrived
+or left, or `no change`, as one line through §3.11's sender. The failing request itself is never retried — the refresh is
+what makes the resend work. The refresh publishes no provider when it fails, and its own catch
 is silent, so each way it can end without a published catalogue reports itself in exactly one line. A failure reports
 `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot
 read — a null-prototype rejection and a throwing `cause` getter included, and an empty or whitespace-only reason counted
@@ -828,8 +834,10 @@ costs the line nothing (§2.4).
 The surfaced set is the two levels, at the durations OpenCode's own toasts use: an `error` for 20 s, a `warning` for 8 s.
 What is surfaced is everything the plugin raises — the settings file's ignored entries (§3.12), an option it cannot
 honour, a runtime that is missing or too old, a discovery that failed or found nothing, a catalogue that could not be
-written, the containment opt-in (§3.5), a bridge or skill that could not be registered (§4.6), and a credential refusal
-a session raises (§5). A surface that cannot be reached — an older host, a registration the rpc domain refused — costs
+written, the containment opt-in (§3.5), a bridge or skill that could not be registered (§4.6), a credential refusal
+a session raises (§5), and the answer to a catalogue refresh a user asked for (§3.7) — a result, raised at the warning
+level because `info` is the line and the sink and a command's answer has to reach the user who ran it. A surface that
+cannot be reached — an older host, a registration the rpc domain refused — costs
 the toast and not the line, and says so once as `notices.unavailable`.
 
 Where the lines land is this plugin's own business, because the host does not record them: OpenCode spawns the server
