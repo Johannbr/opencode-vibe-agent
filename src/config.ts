@@ -523,11 +523,15 @@ const DENIED_VIBE_TOOLS: readonly string[] = ["read_file", "write_file", "edit",
 
 /**
  * `"opencode"` mode's paragraph: what the model's own tool list is worth, the call that is refused,
- * the one form that runs, what each bridged tool replaces, and the background rule. Live, in the 0.5.1
- * runs on 3.2.3 and 3.2.4 (2026-12-17), a note that named the bridged tools as top-level calls had every
+ * the one form that runs, what each bridged tool replaces, the program's own budget, and the
+ * background rule. Live, in the 0.5.1 runs on 3.2.3 and 3.2.4 (2026-12-17), a note that named the
+ * bridged tools as top-level calls had every
  * one of them refused — `unsupported top-level
  * tool "mcp_opencode_host.skill"` — and what ran was a `run_typescript` program awaiting the tool on
  * `tools`. The refusal is the runtime's, so the note spends its words on the form that gets past it.
+ * The budget is Vibe's `max_elapsed_ms=60_000` for the whole program, where the 45 s answer is timed
+ * per bridged call (§4.6): a sequence of calls can reach 60 s before a later call's answer, so the
+ * note sends a call that may run long into a program of its own.
  */
 function opencodeHead(prefix: string, tools: readonly string[]): string {
   const denied =
@@ -539,6 +543,7 @@ function opencodeHead(prefix: string, tools: readonly string[]): string {
     `OpenCode's tools run only inside \`run_typescript\`, as \`${callExample(prefix, tools)}\`. ` +
     `\`search_tool_functions\` is not needed; the bridged tools are ` +
     `${bridgedTools(prefix, tools)}. ` +
+    "A program has 60 s: give a shell or subagent call that may run long a program of its own. " +
     "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
   )
 }

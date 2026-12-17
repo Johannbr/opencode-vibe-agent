@@ -1051,12 +1051,15 @@ denied, and says what the model's own list cannot tell it: a call named `mcp_ope
 unsupported top-level tool, so the call is made inside `run_typescript`, and the note carries one literal example of
 that envelope: the bridged `read` where the request carried it, and the generic
 `tools.mcp_opencode_host.<tool>({ ... })` otherwise, since a named call on a tool the session lacks is one the model
-cannot make. It writes the Vibe builtin beside the bridged tool that replaces it, so a
-model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools was read as a description of a list the model did not have: the
+cannot make. It says a program has 60 s, so a shell or subagent call that may run long gets a program of its own. It
+writes the Vibe builtin beside the bridged tool that replaces it, so a model that would reach for `bash`, `git_bash`
+or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools was read as a
+description of a list the model did not have: the
 first call went to a Vibe builtin and came back `tool_denied`. A note that named them as top-level calls did worse: every
 call was refused by Vibe's own dispatcher with `unsupported top-level tool "mcp_opencode_host.<tool>"` (`error.code:
 "invalid_tool_call"`), in every fresh session on 3.2.3 and 3.2.4 (the 0.5.1 live runs, 2026-12-17), and the calls that
-ran were `run_typescript` programs awaiting the tool on `tools`. `search_tool_functions` does list them — a query that names the server returns all twelve
+ran were `run_typescript` programs awaiting the tool on `tools`. `search_tool_functions` does list them — a query that
+names the server returns all twelve
 — while a generic query like `read file` puts Vibe's own denied `file_system.read_file` first and interleaves the rest
 (`mcp_opencode_host.read`, `file_system.edit`, `file_system.bash`, `mcp_opencode_host.edit`), which is why the note spends
 no step on a lookup: the names are already in it. The five builtins are what Vibe 3.2.x still lists to the model whatever
@@ -1187,7 +1190,10 @@ words it with. A park that has no result `BACKGROUND_AFTER_MS` (45 000 ms) after
 still running in OpenCode, and its real result arrives later as a wake. The number is measured, not chosen: Vibe abandons
 a bridged MCP call 60.08 s after it starts and fails it with `client interrupt`, the turn ending `cancelled`, while
 injection takes up to ~1.9 s — 45 s leaves a 15 s margin, and a 55 s wait leaves ~3 s and is too close
-(`docs/spikes/0.5.0-native-mode.md` Q5). The park is one state machine (`Park.state`):
+(`docs/spikes/0.5.0-native-mode.md` Q5). That margin covers one call. The program the call is awaited in is bounded
+at 60 s from its own start (`max_elapsed_ms=60_000`), so a program that awaits several calls in sequence can reach
+that bound before a later call's 45 s answer, and the turn ends `cancelled` all the same. The note therefore sends a
+shell or subagent call that may run long into a program of its own. The park is one state machine (`Park.state`):
 
 - `waiting` — the host call has not been emitted yet, because a native call this step announced has no terminal update,
   or because the turn is detached and no request has attached to it.

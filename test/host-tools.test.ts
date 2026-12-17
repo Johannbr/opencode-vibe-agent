@@ -1803,6 +1803,7 @@ describe("the opencode tool mode", () => {
     `${DENIED} A call named \`mcp_opencode_host.<tool>\` is refused as an unsupported top-level tool; ` +
     `OpenCode's tools run only inside \`run_typescript\`, as ${example}. ` +
     `\`search_tool_functions\` is not needed; the bridged tools are ${tools}. ` +
+    `A program has 60 s: give a shell or subagent call that may run long a program of its own. ` +
     `Never sleep or poll; after starting background work, end the turn: the result arrives as a message.${tail}`
   const NONE = `${DENIED} This request carried no OpenCode tools, so nothing is bridged for it.`
 
