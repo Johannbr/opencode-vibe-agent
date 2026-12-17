@@ -31,6 +31,7 @@ import {
   BRIDGE_SERVER,
   DEFAULT_TOOL_MODE,
   decideHostTools,
+  DENIED_VIBE_TOOLS,
   KIND_HEADER,
   ROUTE_HEADER,
   SESSION_HEADER,
@@ -1737,6 +1738,23 @@ describe("the opencode tool mode", () => {
     await h.dispose()
   })
 
+  test("an opencode turn sends the fence, and the one call form that gets past it", async () => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await h.ready()
+    await h.drive({ prompt: systemPrompt(SYSTEM, "hello"), tools: LIVE.map(tool) })
+    // Both levers reach the child (`toolModeEnv`'s own test pins their values): the allowlist is
+    // what leaves the bridge the only server a tool can come from, the denylist is what an agent
+    // profile cannot replace. Without them the note below describes a session that has no tools.
+    expect(h.childEnv().VIBE_ENABLED_TOOLS).toBe("set")
+    expect(h.childEnv().VIBE_DISABLED_TOOLS).toBe("set")
+    const [prompt] = h.prompts()
+    // A deferred tool has no route into the turn but a call made from the name the note writes,
+    // and the builtins on the model's own list are the calls it must not make.
+    expect(prompt).toContain("tool calls named exactly mcp_opencode_host.")
+    for (const denied of DENIED_VIBE_TOOLS) expect(prompt).toContain(`\`${denied}\``)
+    await h.dispose()
+  })
+
   test("the only steer left is the one a background child needs", async () => {
     const described = await descriptions([...LIVE.map(tool), tool("todowrite")], "opencode")
     // No second tool to choose between: Vibe's `todo`, `ask_user_question` and `skill` are off,
@@ -1760,16 +1778,21 @@ describe("the opencode tool mode", () => {
     )
   })
 
-  const NOTE = (subject: string, map: string, tail: string) =>
-    `${subject} Vibe's own tools do not exist here; a call to one is denied.` +
+  /**
+   * The sentence the note opens with in this mode: the list the model can see, by name, and that
+   * every call on it is denied. Written out, because that list is the trap the note exists to
+   * close — the model reads a tool it has as a tool it can call.
+   */
+  const DENIED =
+    "Your tool list is Vibe's own — `read_file`, `write_file`, `edit`, `bash`, `skill`, `run_typescript`, " +
+    "`search_tool_functions` — and every call to one of them is denied, so never call them."
+  /** `"opencode"` mode's note: the denied list, the deferred call form, the map, the tail. */
+  const NOTE = (names: string, map: string, tail: string) =>
+    `${DENIED} OpenCode's tools are deferred: they are not in that list, and \`search_tool_functions\` cannot find ` +
+    `them. Call them directly, as tool calls named exactly ${names}.` +
     `${map.length === 0 ? "" : ` Use ${map}.`}` +
     ` Never sleep or poll; after starting background work, end the turn: the result arrives as a message.${tail}`
-
-  const NAMED = (names: string) =>
-    "This block's tools and skills are OpenCode's: use the tools named here, by their exact name — " +
-    `${names}.`
-  const NONE =
-    "This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it."
+  const NONE = `${DENIED} This request carried no OpenCode tools, so nothing is bridged for it.`
 
   test.each([
     [
@@ -1777,7 +1800,7 @@ describe("the opencode tool mode", () => {
       ["read", "shell"],
       undefined,
       NOTE(
-        NAMED("mcp_opencode_host.read, mcp_opencode_host.shell"),
+        "mcp_opencode_host.read, mcp_opencode_host.shell",
         "`mcp_opencode_host.shell` for `bash`, `git_bash` or `powershell`, " +
           "`mcp_opencode_host.read` for `read_file`",
         "",
@@ -1789,15 +1812,15 @@ describe("the opencode tool mode", () => {
       undefined,
       // `shell` is not advertised, so Vibe's three command tools are not mapped to a tool this
       // session lacks.
-      NOTE(NAMED("mcp_opencode_host.read"), "`mcp_opencode_host.read` for `read_file`", ""),
+      NOTE("mcp_opencode_host.read", "`mcp_opencode_host.read` for `read_file`", ""),
     ],
-    ["nothing carried", [], undefined, NOTE(NONE, "", "")],
+    ["nothing carried", [], undefined, NONE],
     [
       "the bundled skill registered",
       ["read"],
       "vibe-agent-host-tools",
       NOTE(
-        NAMED("mcp_opencode_host.read"),
+        "mcp_opencode_host.read",
         "`mcp_opencode_host.read` for `read_file`",
         " Load a listed skill with mcp_opencode_host.skill; read vibe-agent-host-tools before delegating, asking, " +
           "or tracking todos.",
@@ -1839,7 +1862,7 @@ ${SYSTEM}`)])
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     await h.drive({ prompt: systemPrompt(CATALOGUE, "hello"), tools: [tool("skill")] })
-    const note = NOTE(NAMED("mcp_opencode_host.skill"), "`mcp_opencode_host.skill` for `skill`", "")
+    const note = NOTE("mcp_opencode_host.skill", "`mcp_opencode_host.skill` for `skill`", "")
     const rewritten = [
       "Skills provide specialized instructions and workflows for specific tasks.",
       "Use the mcp_opencode_host.skill tool to load a skill when a task matches its description.",
@@ -1864,7 +1887,7 @@ ${SYSTEM}`)])
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     await h.drive({ prompt: systemPrompt(prose, "hello"), tools: [tool("skill")] })
-    const note = NOTE(NAMED("mcp_opencode_host.skill"), "`mcp_opencode_host.skill` for `skill`", "")
+    const note = NOTE("mcp_opencode_host.skill", "`mcp_opencode_host.skill` for `skill`", "")
     expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${note}\n${prose}`)])
     await h.dispose()
   })

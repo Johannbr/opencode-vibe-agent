@@ -198,8 +198,10 @@ export const BRIDGE_PREFIX = `mcp_${BRIDGE_NAME}`
  * the session-declared bridge included, and that bridge is what this mode serves every tool
  * through (Q2). The allowlist and the denylist are both required: an agent profile replaces
  * `enabled_tools` while `disabled_tools` concatenates, so the denylist is the one that still
- * holds when a profile is active (Q1). Vibe's own tool catalogue is empty with both lists, which
- * is why the note tells the model the bridged names instead of steering it to Vibe's tools.
+ * holds when a profile is active (Q1). Vibe's own catalogue is empty with both lists, but the
+ * tools are not gone from the session: they stay registered, they are still in the model's own
+ * tool list, and a call to one is denied per call (Q1, Q8) — which is why the note names them as
+ * the list a call must not come from instead of calling the catalogue empty.
  */
 export const OPENCODE_TOOL_ENV = {
   VIBE_ENABLED_TOOLS: JSON.stringify([`${BRIDGE_NAME}_*`]),
@@ -482,19 +484,41 @@ function orList(names: readonly string[]): string {
     : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`
 }
 
-/** `"opencode"` mode's paragraph: the bridged names, what each replaces, and the background rule. */
+/**
+ * The Vibe tools that stay in the model's own tool list in this mode, where every call is denied
+ * (`docs/spikes/0.5.0-native-mode.md`, Q1). Named, because the note has to say what the list the
+ * model can see is worth: it is the list a call comes from, and every name on it fails.
+ */
+export const DENIED_VIBE_TOOLS: readonly string[] = [
+  "read_file",
+  "write_file",
+  "edit",
+  "bash",
+  "skill",
+  "run_typescript",
+  "search_tool_functions",
+]
+
+/**
+ * `"opencode"` mode's paragraph: what the model's own tool list is worth, the bridged names and
+ * how to call one, what each replaces, and the background rule. Live, a note that only named the
+ * bridged tools was read as a description of a list the model did not have, so its first call went
+ * to a Vibe builtin and was denied: the bridged tools are deferred, and a deferred tool is only
+ * reachable by a call the model makes from what it is told here.
+ */
 function opencodeHead(prefix: string, tools: readonly string[]): string {
-  const subject =
-    tools.length === 0
-      ? `This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it.`
-      : `This block's tools and skills are OpenCode's: use the tools named here, by their exact name — ` +
-        `${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.`
+  const denied =
+    `Your tool list is Vibe's own — ${DENIED_VIBE_TOOLS.map((tool) => `\`${tool}\``).join(", ")} — and every call ` +
+    "to one of them is denied, so never call them."
+  if (tools.length === 0) return `${denied} This request carried no OpenCode tools, so nothing is bridged for it.`
   const offered = new Set(tools)
   const map = BUILTIN_EQUIVALENTS.flatMap(([bridged, builtins]) =>
     offered.has(bridged) ? [`\`${prefix}.${bridged}\` for ${orList(builtins)}`] : [],
   ).join(", ")
   return (
-    `${subject} Vibe's own tools do not exist here; a call to one is denied.${map.length === 0 ? "" : ` Use ${map}.`} ` +
+    `${denied} OpenCode's tools are deferred: they are not in that list, and \`search_tool_functions\` cannot find ` +
+    `them. Call them directly, as tool calls named exactly ${tools.map((tool) => `${prefix}.${tool}`).join(", ")}.` +
+    `${map.length === 0 ? "" : ` Use ${map}.`} ` +
     "Never sleep or poll; after starting background work, end the turn: the result arrives as a message."
   )
 }

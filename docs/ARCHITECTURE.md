@@ -1022,9 +1022,13 @@ model first reads a skill id, so a note that arrives only in a tool description 
 decided the skill does not exist. What the note can say follows the mode (`bridgeNote`). `"vibe"` mode's note names the
 bridge by its prefix and says to read a bridged tool's description before its first call, since a tool Vibe also has
 natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried by its exact
-`mcp_opencode_host.<tool>` name — or says that request carried none — states that Vibe's own tools do not exist in the
-session and a call to one is denied, and maps each Vibe builtin the request offers a replacement for to that bridged
-tool, so a model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. It adds the
+`mcp_opencode_host.<tool>` name — or says that request carried none — says those tools are deferred, that
+`search_tool_functions` cannot find them and that the way in is a call named exactly that, names the Vibe tools left in
+the model's own list and says every call to one is denied, and maps each Vibe builtin the request offers a replacement
+for to that bridged tool, so a model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call
+instead. Live, a note that named only the bridged tools was read as a description of a list the model did not have: the
+first call went to a Vibe builtin and came back `tool_denied`. That list is version-keyed with `VIBE_DISABLED_TOOLS`, so
+a release that adds a builtin leaves one name the note does not carry (Q1). It adds the
 one thing a model cannot guess:
 a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
