@@ -126,7 +126,7 @@ interface CatalogCache {
  * this long between flights, so a host that lives for days re-discovers on the same clock a
  * host that restarted would.
  */
-export const CATALOG_TTL_MS = 6 * 60 * 60 * 1000
+const CATALOG_TTL_MS = 6 * 60 * 60 * 1000
 
 /**
  * Bumped whenever what a catalogue entry holds changes. A cache written by an
@@ -844,7 +844,7 @@ export default Plugin.define({
                 // subscription that stops listening.
                 const message = (event as { data?: { error?: { message?: unknown } } }).data?.error?.message
                 if (!Schema.is(Schema.String)(message)) return
-                if (missingModel(message) === undefined) return
+                if (!missingModel(message)) return
                 await refreshCatalogue()
               }),
             ),
@@ -1176,18 +1176,16 @@ export const BRANCH_EVENTS = [
 export const MISSING_MODEL_EVENTS = ["session.step.failed", "session.execution.failed"] as const
 
 /**
- * The `vibe-agent` model an OpenCode error says it does not have, or `undefined`.
+ * Whether an OpenCode error says it does not have the `vibe-agent` model it names.
  *
  * `SessionRunnerModel.select` raises `Model unavailable: <provider>/<id>` for a model its
  * provider does not list; the deprecation variants append a sentence after the id and name
  * another provider, so the prefix alone decides. Any other failure — a provider the user
  * configured, a rate limit — is not this plugin's to repair.
  */
-export function missingModel(message: string): string | undefined {
+export function missingModel(message: string): boolean {
   const prefix = `Model unavailable: ${PROVIDER_ID}/`
-  if (!message.startsWith(prefix)) return undefined
-  const id = message.slice(prefix.length)
-  return id.length === 0 ? undefined : id
+  return message.startsWith(prefix) && message.length > prefix.length
 }
 
 /** The registry surface one branch event reaches; a test drives it without a child. */

@@ -999,7 +999,7 @@ describe("the missing-model trigger", () => {
     // its provider does not list before this plugin is called at all (§3.7). What the error
     // buys is the resend — and only for this provider, because another provider's
     // unavailable model is not a catalogue this plugin can refresh.
-    expect(missingModel("Model unavailable: vibe-agent/deepseek-v4-1-flash-1017")).toBe("deepseek-v4-1-flash-1017")
+    expect(missingModel("Model unavailable: vibe-agent/deepseek-v4-1-flash-1017")).toBe(true)
     for (const message of [
       "Model unavailable: openai/gpt-5",
       "Model unavailable: vibe-agent/",
@@ -1008,7 +1008,7 @@ describe("the missing-model trigger", () => {
       "rate limit reached for vibe-agent/deepseek-v4-1-flash-1017",
       "",
     ]) {
-      expect(missingModel(message), String(message)).toBeUndefined()
+      expect(missingModel(message), String(message)).toBe(false)
     }
     // The two events that carry a request's own failure, with the same `error.message` on
     // 2.4.2 and 2.6.0: a failed step, and an execution that failed before one existed.
