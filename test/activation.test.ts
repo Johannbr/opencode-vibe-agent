@@ -9,6 +9,10 @@
 // Both are driven against the real activation, with a context that answers only what activation
 // reads: `binary` is not a path, so the runtime resolution is refused in `optionFailure` and
 // nothing is spawned on its strength.
+//
+// The one case that has a runtime to discover from names this test binary as the runtime, so
+// discovery runs the scripted fake as a real child (`test/fake/agent.ts`) and the publish it then
+// makes reaches a provider domain that behaves like the host's: `reload()` re-runs the transform.
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -16,11 +20,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginOptions } from "@opencode/plugin"
 import type { Plugin } from "@opencode/plugin/effect"
+import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import { Cause, Effect, Exit, Stream } from "effect"
 import plugin from "../src/plugin.ts"
 import { PRESTART_REFUSAL } from "../src/config.ts"
 import { LOG_FILE, logDirectory } from "../src/log.ts"
 import { NOTICE_TITLE, NOTICES_RPC, noticeId, type Notice, type PendingOutput } from "../src/notices.ts"
+import { AGENT, waitFor } from "./lib/harness.ts"
 
 /** One notice a registration published, under the event it published it on. */
 interface Published {
@@ -65,10 +71,62 @@ function host<T>(fake: PluginOptions): T {
 }
 
 /**
- * A host context with the members activation reads. `rpc` is left undefined unless the case gives
- * one, which is the first case's whole point: activation may not need an `rpc` group.
+ * The host's provider domain, as far as a publish is concerned: `transform` keeps the callback and
+ * `reload()` re-runs every kept callback, which is where the catalogue a provider serves comes
+ * from (`@opencode/plugin` `ProviderDomain.reload`, ARCHITECTURE §3.7).
  */
-function context(options: PluginOptions, rpc?: Domain): Plugin.Context {
+interface ProviderRig {
+  /** One entry per transform run: the model ids that run handed the editor. */
+  readonly published: string[][]
+  readonly domain: Plugin.Context["provider"]
+}
+
+/** A provider domain that answers what the host answers, and records each run's model ids. */
+function providerRig(): ProviderRig {
+  const callbacks: Array<(editor: ProviderEditor) => void> = []
+  const published: string[][] = []
+  const run = () => {
+    const added: string[] = []
+    // The members `publishProvider` does not read stay empty: this rig stands for one publish,
+    // never for a provider table the host keeps.
+    const editor: ProviderEditor = {
+      list: () => [],
+      get: () => undefined,
+      add: (input) => void added.push(...input.models.map((model) => model.id)),
+      update: () => undefined,
+      remove: () => undefined,
+      models: { set: () => undefined, update: () => undefined, remove: () => undefined },
+    }
+    for (const callback of callbacks) callback(editor)
+    published.push(added)
+  }
+  return {
+    published,
+    domain: {
+      // The host derives the table on the next read rather than inside `transform`, so a run
+      // here is the activation's first publish: the catalogue it starts on.
+      transform: (callback) =>
+        Effect.sync(() => {
+          callbacks.push(callback)
+          run()
+          return { dispose: Effect.void }
+        }),
+      reload: () => Effect.sync(run),
+      // A publish reads neither: the table those answer is the host's own, and this rig stands
+      // for the one callback a publish goes through.
+      list: () => unreached("provider.list"),
+      get: () => unreached("provider.get"),
+    },
+  }
+}
+
+/**
+ * A host context with the members activation reads. `rpc` is left undefined unless the case gives
+ * one, which is the first case's whole point: activation may not need an `rpc` group. `provider`
+ * is the host's provider state for a case whose point is what a reload publishes; the others need
+ * only a `transform` that answers a registration.
+ */
+function context(options: PluginOptions, rpc?: Domain, provider?: Plugin.Context["provider"]): Plugin.Context {
   const rows = new Map<string, unknown>()
   return host<Plugin.Context>({
     options,
@@ -88,7 +146,7 @@ function context(options: PluginOptions, rpc?: Domain): Plugin.Context {
       reply: () => unreached("permission.reply"),
     },
     skill: { transform: registration },
-    provider: { transform: registration, reload: () => Effect.void },
+    provider: provider ?? { transform: registration, reload: () => Effect.void },
     aisdk: { hook: registration },
     command: { transform: registration },
     event: { subscribe: () => Stream.empty },
@@ -160,6 +218,44 @@ function settled(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+/**
+ * Runs the activation with its scope kept open until `done` answers. The refresh activation
+ * forks runs inside that scope, so a scope closed the moment activation returns would abort the
+ * discovery it started — and the publish this waits for would never happen (ARCHITECTURE §3.7).
+ */
+async function activateUntil(
+  options: PluginOptions,
+  provider: Plugin.Context["provider"],
+  done: () => true | undefined,
+): Promise<Activation> {
+  const first = written.length
+  const exit = await Effect.runPromiseExit(
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* plugin.effect(context(options, undefined, provider))
+        yield* Effect.promise(() => waitFor(done, 20_000))
+      }),
+    ),
+  )
+  return { exit, lines: written.slice(first) }
+}
+
+/** The catalogue the scripted fake advertises, and the ids a publish after the refresh carries. */
+const DISCOVERED = [{ id: "deepseek-v4-1-flash-1017", name: "DeepSeek V4.1 Flash", thinking: ["low", "high"] }]
+
+/**
+ * A scripted discovery fixture: the fake advertises `DISCOVERED`, with the first one current.
+ * `args` is what activation hands the runtime, so discovery runs the fake as its child.
+ */
+function discoveryFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "vibe-activation-discovery-"))
+  const script = join(dir, "script.json")
+  writeFileSync(script, JSON.stringify({ models: DISCOVERED, initialModels: [DISCOVERED[0]!.id] }), "utf8")
+  const log = join(dir, "fake.jsonl")
+  writeFileSync(log, "", "utf8")
+  return { stateDir: dir, args: [AGENT, script, log, dir] }
+}
+
 /** The options every case starts from: no runtime resolution and no bridge, so nothing spawns. */
 const QUIET = { binary: 42, prestart: false, hostTools: null } as const
 
@@ -227,6 +323,30 @@ describe("what activation publishes", () => {
     const answered = await rig.pending()
     expect(answered.notices.filter((entry) => entry.message === message)).toHaveLength(1)
     expect(answered.notices.map((entry) => entry.id)).toContain(noticeId("warning", message))
+  })
+})
+
+describe("the catalogue a cold activation discovers", () => {
+  test("the reload republishes the discovered models, never the empty list the activation started on", async () => {
+    // With no cache, activation serves nothing and forks the discovery. The provider it serves
+    // afterwards is whatever a reload of this transform publishes, so the catalogue has to be
+    // this activation's before `reload()`, not after it: a publish that lands after the reload
+    // leaves every cold start with a provider that names no model and says nothing (§3.7).
+    rmSync(settingsFile, { force: true })
+    const fixture = discoveryFixture()
+    const rig = providerRig()
+
+    const { exit } = await activateUntil(
+      { binary: process.execPath, args: fixture.args, prestart: false, hostTools: null },
+      rig.domain,
+      () => (rig.published.length >= 2 ? true : undefined),
+    )
+
+    expect(exit._tag).toBe("Success")
+    // The first run is the activation's own, on the list a cache it does not have would carry.
+    expect(rig.published[0]).toEqual([])
+    // The second is the refresh's reload: the one the provider serves from then on.
+    expect(rig.published.at(-1)).toEqual(DISCOVERED.map((model) => model.id))
   })
 })
 
