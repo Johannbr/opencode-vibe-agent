@@ -824,6 +824,30 @@ export default Plugin.define({
           ),
         )
       }
+      // OpenCode refuses a request for a model its provider does not publish before this
+      // plugin runs at all (`SessionRunnerModel.select`), so the failing request cannot be
+      // saved in-flight — but the resend can be. A session error that names a `vibe-agent`
+      // model is the catalogue's one repair: refresh now, and the second send finds it.
+      yield* Effect.forkScoped(
+        ctx.event
+          .subscribe({ types: MISSING_MODEL_EVENTS })
+          .pipe(
+            Stream.runForEach((event) =>
+              Effect.promise(async () => {
+                // SAFETY: the subscription names its two types, whose `data.error.message` is
+                // the string the schema declares. Another process's payload is narrowed here
+                // rather than trusted: one that is not a message is a no-op, not a
+                // subscription that stops listening.
+                const message = (event as { data?: { error?: { message?: unknown } } }).data?.error?.message
+                if (!Schema.is(Schema.String)(message)) return
+                if (missingModel(message) === undefined) return
+                await refreshCatalogue()
+              }),
+            ),
+            Effect.catchCause(() => Effect.void),
+          ),
+      )
+
     }).pipe(Effect.orDie),
 })
 
@@ -1136,6 +1160,31 @@ export const BRANCH_EVENTS = [
   "session.revert.cleared",
   "session.revert.committed",
 ] as const
+
+/**
+ * The session errors that carry a request's own failure (ARCHITECTURE §3.7).
+ *
+ * Both name an `error.message` and carry it identically on OpenCode 2.4.2 and 2.6.0: a step
+ * that failed, and an execution that failed before a step existed. A model the provider
+ * does not publish is refused before this plugin is called, so one of these two is the only
+ * place the plugin hears about it.
+ */
+export const MISSING_MODEL_EVENTS = ["session.step.failed", "session.execution.failed"] as const
+
+/**
+ * The `vibe-agent` model an OpenCode error says it does not have, or `undefined`.
+ *
+ * `SessionRunnerModel.select` raises `Model unavailable: <provider>/<id>` for a model its
+ * provider does not list; the deprecation variants append a sentence after the id and name
+ * another provider, so the prefix alone decides. Any other failure — a provider the user
+ * configured, a rate limit — is not this plugin's to repair.
+ */
+export function missingModel(message: string): string | undefined {
+  const prefix = `Model unavailable: ${PROVIDER_ID}/`
+  if (!message.startsWith(prefix)) return undefined
+  const id = message.slice(prefix.length)
+  return id.length === 0 ? undefined : id
+}
 
 /** The registry surface one branch event reaches; a test drives it without a child. */
 export interface BranchSessions {

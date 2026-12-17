@@ -32,6 +32,8 @@ import {
   catalogEmptyLine,
   catalogPublishLine,
   catalogueFromCache,
+  MISSING_MODEL_EVENTS,
+  missingModel,
   catalogueRefresh,
   discoveryFailureLine,
   discoveryFailureLog,
@@ -948,6 +950,29 @@ describe("the inbox subscription", () => {
       "session.inbox.delivery.changed",
       "session.inbox.cancelled",
     ])
+  })
+})
+
+describe("the missing-model trigger", () => {
+  test("only an error naming a `vibe-agent` model this host does not publish starts a refresh", () => {
+    // The request that failed cannot be saved: `SessionRunnerModel.select` refuses a model
+    // its provider does not list before this plugin is called at all (§3.7). What the error
+    // buys is the resend — and only for this provider, because another provider's
+    // unavailable model is not a catalogue this plugin can refresh.
+    expect(missingModel("Model unavailable: vibe-agent/deepseek-v4-1-flash-1017")).toBe("deepseek-v4-1-flash-1017")
+    for (const message of [
+      "Model unavailable: openai/gpt-5",
+      "Model unavailable: vibe-agent/",
+      "Model unavailable: vibe-agentx/deepseek-v4-1-flash-1017",
+      "Model unavailable: azure-cognitive-services/gpt-4. This provider has been deprecated; use azure/gpt-4 instead.",
+      "rate limit reached for vibe-agent/deepseek-v4-1-flash-1017",
+      "",
+    ]) {
+      expect(missingModel(message), String(message)).toBeUndefined()
+    }
+    // The two events that carry a request's own failure, with the same `error.message` on
+    // 2.4.2 and 2.6.0: a failed step, and an execution that failed before one existed.
+    expect([...MISSING_MODEL_EVENTS]).toEqual(["session.step.failed", "session.execution.failed"])
   })
 })
 
