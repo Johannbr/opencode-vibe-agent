@@ -1302,6 +1302,13 @@ function renderedUsersOf(history: ReadonlyArray<HistoryMessage>): Array<string |
   return users
 }
 
+/** Whether a history's rendered users are a prefix of the request's; `strict` also asks that it is short. */
+function usersPrefix(rendered: ReadonlyArray<string | undefined>, users: ReadonlyArray<string>, strict: boolean) {
+  if (rendered.length === 0 || rendered.length > users.length) return false
+  if (strict && rendered.length === users.length) return false
+  return rendered.every((text, index) => text === users[index])
+}
+
 /** The index of the `delivered`-th user message of a history, or `-1`. */
 function deliveredUserAt(history: ReadonlyArray<HistoryMessage>, delivered: number): number {
   let users = 0
@@ -1333,10 +1340,7 @@ function catchUpOf(
   const rendered = renderedUsersOf(history)
   // The request may carry messages the host's context has not stored yet, never the
   // other way round: a history that reaches further is one this prompt cannot carry.
-  if (rendered.length === 0 || rendered.length > visibleUsers.length) return undefined
-  for (let index = 0; index < rendered.length; index += 1) {
-    if (rendered[index] !== visibleUsers[index]) return undefined
-  }
+  if (!usersPrefix(rendered, visibleUsers, false)) return undefined
   const lastDelivered = deliveredUserAt(history, delivered)
   if (lastDelivered < 0) return undefined
   // A reply Vibe wrote itself is already in its session; the delta starts at the first
@@ -1380,10 +1384,7 @@ function seedCarried(
   promptIds: ReadonlySet<string>,
 ): string[] {
   const stored = renderedUsersOf(history)
-  const lags =
-    stored.length > 0 &&
-    stored.length < promptUsers.length &&
-    stored.every((text, index) => text === promptUsers[index])
+  const lags = usersPrefix(stored, promptUsers, true)
   const last = lags ? history.length - 1 : lastUserAt(history)
   if (last < 0) return []
   const carried = foreignOf(history.slice(0, last + 1))
