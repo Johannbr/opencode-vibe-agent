@@ -6150,7 +6150,14 @@ export class Sessions {
         })
       }
       this.flush(input, entry)
-      live.emit = input.emit
+      // A steer can extend this stream by one prompt. Hold the normal finish
+      // until we know; tool-calls must still hand off the stream immediately.
+      let end: TurnEvent | undefined
+      const emit = (event: TurnEvent) => {
+        if (event.type === "finish" && event.raw === "end_turn") end = event
+        else input.emit(event)
+      }
+      live.emit = emit
       live.detached = false
       // The call Vibe's client sent while the turn was detached: the step it belongs to is
       // this one, and nothing native is still open, so it is injected here (§4.6).
@@ -6170,6 +6177,10 @@ export class Sessions {
       // turn's error belongs to: without this throw a stray native call that ran while the
       // host held the turn reaches only the toast (D4).
       if (live.violation !== undefined) throw live.violation
+      // Every continuation awaits the same turn. A later host call closed this
+      // request's stream if it handed off the sink (ARCHITECTURE §4.6). Only the
+      // current stream can settle notices or deliver a replayed steer and its reply.
+      if (live.emit !== emit) return
       const rendered = this.rendered(input, entry)
       if (await this.settleCarriers(entry, rendered, input)) return
       // A steer the host promoted into the running turn arrives as a user message
@@ -6183,7 +6194,7 @@ export class Sessions {
         extendsDelivered(entry.seen, rendered.keys)
       ) {
         await this.serialised(input.sessionID, () => this.turn(input))
-      }
+      } else if (end !== undefined) input.emit(end)
     } finally {
       input.signal.removeEventListener("abort", onAbort)
     }
