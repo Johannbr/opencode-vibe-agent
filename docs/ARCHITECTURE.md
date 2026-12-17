@@ -642,23 +642,26 @@ connection and has the restore rejected at once, and a host abort must not wait.
 round trip and one `discovery.restore` line, never the catalogue; when discovery itself failed, or the teardown did, the
 sentence rides the `discovery.failed` line ahead of the reason, which is the discovery's failure or the tree not being
 proven gone. `CATALOG_VERSION` is bumped whenever the shape changes, so a cache written without limits is discarded
-instead of served. `CATALOG_TTL_MS` bounds the running process as much as
-activation: the activation's own scope re-discovers every six hours from activation, through the same path, and every
-trigger reaches one flight at a time — activation, that tick, `/vibe-refresh-models`, and the session failure event
-(`session.step.failed` or `session.execution.failed`) OpenCode reports with `Model unavailable: vibe-agent/<id>` when a
-request names a model this provider does not hold. The tick's first sleep is a full interval from activation rather than
-from the row's `fetched`, so a row a fresh cache served can be up to twice the TTL old before the tick replaces it. The event's shape is verified on 2.4.2 and 2.6.0; whether a surface
-emits one is the client's own behaviour, and a client that refuses the model before sending produces none — the 2.6.0 TUI
-shows its own `Model unavailable` toast, sends no request and raises no session error, so there the refresh is
+instead of served. `CATALOG_TTL_MS` bounds the running process as much as activation: the activation's own scope
+re-discovers every six hours from activation, through the same path, and every trigger reaches one flight at a time —
+activation, that tick, `/vibe-refresh-models`, and the session failure event (`session.step.failed` or
+`session.execution.failed`) OpenCode reports with `Model unavailable: vibe-agent/<id>` when a request names a model this
+provider does not hold. The tick's first sleep is a full interval from activation rather than from the row's `fetched`,
+so a row a fresh cache served can be up to twice the TTL old before the tick replaces it. Only a client that submits over
+the server API produces that event: the shape is verified live on 2.4.2 and 2.6.0 through `serve`, while the 2.6.0 TUI
+refuses an unknown model before sending — it shows its own `Model unavailable` toast, sends no request and raises no
+session error — and `opencode run -m vibe-agent/<unknown>` fails with no event at all, so for either of those the refresh
+is
 `/vibe-refresh-models` or the background tick. A trigger that arrives while a discovery runs joins it, so two never boot
 two runtimes; the wait is discovery's own, and teardown closes the child the flight started, and a flight that is
-interrupted re-checks the abort before it writes the cache or reloads the provider. The command answers with the ids that
-arrived or left, or `no change`, through §3.11's sender, on the surfaces that can show a notice and in the log a surface
-replays — never as a line of this plugin's own log: a run that failed reports the line the refresh already wrote, and one
-that moved nothing writes nothing at all, so one failure stays one line however many runs report it. Every run still
-answers, because the answer belongs to the run and not to the sentence. The failing request itself is never retried — the refresh is what makes the resend work. The
-refresh publishes no provider when it fails, and its own catch
-is silent, so each way it can end without a published catalogue reports itself in exactly one line. A failure reports
+interrupted re-checks the abort before it writes the cache or reloads the provider. The command answers with the ids
+that arrived or left, or `no change`, through §3.11's sender, on the surfaces that can show a notice and in the log a
+surface replays — never as a line of this plugin's own log: a run that failed reports the line the refresh already
+wrote, and one that moved nothing writes nothing at all, so one failure stays one line however many runs report it.
+Every run still answers, because the answer belongs to the run and not to the sentence. The failing request itself is
+never retried — the refresh is what makes the resend work. The refresh publishes no provider when it fails, and nothing
+above it looks at the cause, so each way it can end without a published catalogue reports itself in exactly one line —
+the flight's own; a command reporting that failure answers on the surfaces and writes none (§3.11). A failure reports
 `discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot
 read — a null-prototype rejection and a throwing `cause` getter included, and an empty or whitespace-only reason counted
 as unreadable, because a line that names nothing is as invisible as no line. A discovery that returns no model reports
