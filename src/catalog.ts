@@ -173,12 +173,28 @@ function withCleanup(failure: unknown, cleanup: Error): unknown {
 }
 
 /**
- * The teardown refusal with a restore refusal in front of it, as the one line this call
- * logs: the `finally` that throws here never reaches the catalogue's own note, so a model
- * left changed travels in this message or not at all.
+ * Two facts, one message: a restore refusal in front of the failure it would be lost behind.
+ * The `finally` that throws here never reaches the catalogue's own note, and a discovery that
+ * failed has no note of its own either, so a model left changed travels in this message or not
+ * at all. The failure keeps its own type, because that is what the host reads to decide what
+ * to do: the sentence goes in front of the message it already carries, and an error that
+ * cannot take it is replaced by this module's refusal, which names both facts anyway.
  */
-function withRestore(cleanup: DiscoveryRefused, restore: string | undefined): DiscoveryRefused {
-  return restore === undefined ? cleanup : new DiscoveryRefused(`${restore} ${cleanup.message}`)
+function withRestore<Failure>(failure: Failure, restore: string | undefined): Failure | DiscoveryRefused {
+  if (restore === undefined) return failure
+  if (failure instanceof Error) {
+    try {
+      Object.defineProperty(failure, "message", {
+        value: `${restore} ${failure.message}`,
+        configurable: true,
+        writable: true,
+      })
+      return failure
+    } catch {
+      // A frozen error cannot carry the sentence.
+    }
+  }
+  return new DiscoveryRefused(`${restore} ${message(failure)}`)
 }
 
 /** Discovery owns its child itself: no `Sessions` disposal may stop it. */
@@ -210,7 +226,9 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
   // to read its levels is the user's setting changed, not this plugin's. This is what the
   // session must be put back on before the child goes, armed before the switch is sent
   // because the runtime writes before it answers: a reply that never arrives must not
-  // leave the session on a model the user did not choose.
+  // leave the session on a model the user did not choose. A host that stops discovery first
+  // is the one exit that cannot hold — `onAbort` closes this connection, so the restore is
+  // rejected at once, and a teardown must not wait for it.
   let restoreTo: { readonly sessionId: string; readonly model: string } | undefined
   try {
     if (input.signal?.aborted) throw new DiscoveryRefused("vibe-agent: discovery was stopped")
@@ -268,8 +286,9 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
       try {
         await client.setConfigOption(restoreTo.sessionId, "model", restoreTo.model)
       } catch (error) {
-        // The catalogue was established before this: a runtime that refuses to be put
-        // back costs one line for the caller, never the catalogue (§2.4).
+        // The catalogue, when there is one, was established before this: a runtime that
+        // refuses to be put back costs one line for the caller, never the catalogue (§2.4).
+        // A discovery that already failed carries the sentence on that failure instead.
         restore = `vibe-agent: the discovery session could not be returned to ${restoreTo.model} (${message(error)}).`
       }
     }
@@ -282,8 +301,9 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
     if (cleanup !== undefined) throw withCleanup(failure, withRestore(cleanup, restore))
   }
   // `found` is set only where the try reached its end; every other exit left its own error
-  // in `failure`, and that is what the caller gets.
-  if (found === undefined) throw failure
+  // in `failure`, and that is what the caller gets — with a restore the runtime refused in
+  // front of its reason, so the one line the caller logs names the model left changed too.
+  if (found === undefined) throw withRestore(failure, restore)
   return restore === undefined ? found : { ...found, restore }
 }
 

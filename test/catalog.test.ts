@@ -59,6 +59,14 @@ async function discovered(extra: Partial<DiscoverInput> = {}) {
   return { stateDir: f.stateDir, found }
 }
 
+/** Why a discovery failed, for the cases whose point is that discovery fails. */
+async function failureReason(args: string[]): Promise<string> {
+  return discover({ binary: process.execPath, args, env: process.env }).then(
+    () => "discovery succeeded",
+    (cause: unknown) => String(cause),
+  )
+}
+
 describe("A2 discovery", () => {
   test("it reports the ids, names and thinking levels Vibe advertises", async () => {
     const f = fixture({ models: MODELS, initialModels: [MODELS[0]!.id] })
@@ -141,22 +149,38 @@ describe("A2 discovery", () => {
     expect(second.warning).toBeUndefined()
   })
 
-  // A switch's answer can be lost after the runtime already applied the write — Vibe writes
-  // `config.toml` before it replies (`vibe/acp/agent.py:1594-1602`) — so the restore is armed
-  // before the switch is sent, not after its answer arrives: a model that may have been named
-  // durably is put back on every exit, not only on the replies this side happened to read.
-  test("a switch whose answer never arrives is still put back", async () => {
-    // A refused switch is what a lost answer looks like from here: the write arrived and no
-    // answer followed. Discovery fails on it — that model's levels were never read — and the
-    // session is still returned to the model it opened with, so the last write is that model.
+  // A switch names a model the user did not pick, and Vibe writes `config.toml` before it
+  // replies (`vibe/acp/agent.py:1594-1602`), so the restore is armed before the write is sent
+  // rather than after its answer arrives: a model that may have been named durably is put back
+  // even when that write fails, not only when its reply is one this side happened to read.
+  test("a switch Vibe refuses is still put back", async () => {
+    // The write arrived and its answer was an error, so discovery fails on it — that model's
+    // levels were never read — and the session is still returned to the model it opened with,
+    // so the last write is that model.
     const f = fixture({ models: MODELS, refuseConfig: { configId: "model", value: MODELS[1]!.id } })
-    const error = await discover({ binary: process.execPath, args: f.args, env: process.env }).then(
-      () => undefined,
-      (cause: unknown) => cause,
-    )
-    expect(String(error)).toContain("refuses")
+    const reason = await failureReason(f.args)
+    expect(reason).toContain("refuses")
     // The load, the refused switch, and the restore.
     expect(modelValues(f.stateDir)).toEqual([MODELS[0]!.id, MODELS[1]!.id, MODELS[0]!.id])
+  })
+
+  // A refused restore is one line for the host to log. A discovery that failed has no
+  // catalogue note to carry it — the failure is what the host logs — so the sentence rides
+  // that failure's message, in front of the reason discovery failed.
+  test("a failed discovery still carries the restore the runtime refused", async () => {
+    // The load repeats the model the session opened with; the switch to the other model is
+    // refused, so discovery fails, and the restore that follows it is refused too.
+    const f = fixture({
+      models: MODELS,
+      refuseConfig: [
+        { configId: "model", value: MODELS[1]!.id },
+        { configId: "model", value: MODELS[0]!.id, after: 1 },
+      ],
+    })
+    const reason = await failureReason(f.args)
+    expect(reason).toContain("could not be returned to")
+    // The reason discovery failed is still named, after the sentence.
+    expect(reason).toContain(`model refuses ${MODELS[1]!.id}`)
   })
 
   // `_meta` is another process's input, so an entry that carries something other than

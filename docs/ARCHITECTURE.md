@@ -636,10 +636,12 @@ advertises no current value for that option leaves nothing to repeat, and the fi
 then, because withholding it would cost the provider: that is the one write discovery cannot make a no-op. A runtime that
 names no levels on the entry is still made current and its selector read back: no switch for the model the session is
 already on, and one round trip for each other model that advertises none, then one more that returns the session to the
-model it opened with. That restore is armed before the switch is sent, because Vibe writes before it answers, so a reply
-that never arrives leaves no model switched behind. A restore the runtime refuses costs that round trip and one
-`discovery.restore` line, never the catalogue; when the teardown also fails, that sentence rides the `discovery.failed`
-line instead, in front of the reason the tree was not proven gone. `CATALOG_VERSION` is bumped whenever the shape
+model it opened with. That restore is armed before the switch is sent, because Vibe writes before it answers, so a
+reply that never arrives leaves no model switched behind — unless the host stops discovery first, which closes this
+connection and has the restore rejected at once, and a host abort must not wait. A restore the runtime refuses costs that
+round trip and one `discovery.restore` line, never the catalogue; when discovery itself failed, or the teardown did, the
+sentence rides the `discovery.failed` line ahead of the reason, which is the discovery's failure or the tree not being
+proven gone. `CATALOG_VERSION` is bumped whenever the shape
 changes, so a cache
 written without limits is discarded instead of served. The refresh publishes no provider when it fails, and its own catch
 is silent, so each way it can end without a published catalogue reports itself in exactly one line. A failure reports

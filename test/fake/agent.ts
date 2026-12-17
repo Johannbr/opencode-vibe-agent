@@ -391,6 +391,13 @@ interface Step {
   readonly stop?: string
 }
 
+/** One config write a script refuses, after `after` matching writes have been let through. */
+interface Refusal {
+  readonly configId: string
+  readonly value: string
+  readonly after?: number
+}
+
 interface Script {
   /**
    * `entryLevels` is what the model's catalogue entry carries when it differs from the
@@ -554,9 +561,10 @@ interface Script {
   /**
    * Refuse a config write of this id and value, as a runtime that cannot take the value
    * does. `after` lets that many matching writes through first, so a test can accept the
-   * catalogue-loading write and refuse only the one that follows it.
+   * catalogue-loading write and refuse only the one that follows it. A list refuses every
+   * write it names, so a switch and the restore that follows it can both be refused.
    */
-  readonly refuseConfig?: { readonly configId: string; readonly value: string; readonly after?: number }
+  readonly refuseConfig?: Refusal | readonly Refusal[]
   /** Log a mode write but keep the old value, so the effective value disagrees. */
   readonly stickyMode?: boolean
   /** A mode write selects this model, as a profile switch on the mode does. */
@@ -655,6 +663,13 @@ const wroteModel = new Set<string>()
 const wroteThinking = new Set<string>()
 /** How many times one `refuseConfig` write (`id=value`) has arrived. */
 const refusals = new Map<string, number>()
+
+/** The refusals a script names, as a list: one write, or several. */
+function refusalList(named: Refusal | readonly Refusal[] | undefined): readonly Refusal[] {
+  if (named === undefined) return []
+  return "configId" in named ? [named] : named
+}
+
 /** How many `session/load` wrappers this child has opened per session id. */
 const loads = new Map<string, number>()
 
@@ -1488,8 +1503,10 @@ async function handle(line: string): Promise<void> {
       const value = String(params.value)
       const sessionId = String(params.sessionId)
       log({ ev: "config", configId, value })
-      const refuse = script.refuseConfig
-      if (refuse?.configId === configId && refuse.value === value) {
+      const refuse = refusalList(script.refuseConfig).find(
+        (entry) => entry.configId === configId && entry.value === value,
+      )
+      if (refuse !== undefined) {
         const key = `${configId}=${value}`
         const seen = (refusals.get(key) ?? 0) + 1
         refusals.set(key, seen)
