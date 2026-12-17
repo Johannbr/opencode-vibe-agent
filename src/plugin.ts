@@ -773,8 +773,8 @@ export default Plugin.define({
         // before the reload, not after it. Assigned afterwards, a cold start publishes the empty
         // list it started on and a refresh publishes the one it replaced, so a provider that
         // holds no model says nothing and a model the runtime added stays unreachable until the
-        // next process (§3.7). `served` is what a failed publish is rolled back to, because the
-        // list this activation serves must stay the list that was actually there.
+        // next process (§3.7). `served` is what a row that never reached storage is rolled back
+        // to, because the list this activation serves must stay the list that was actually there.
         const served = { catalog, image, limits }
         catalog = [...next.row.models]
         image = next.row.image === true
@@ -794,9 +794,13 @@ export default Plugin.define({
         // build in between are not synchronous with this write, and a row written or a provider
         // reloaded after `retire` is exactly what the abort exists to prevent (§3.7).
         if (discovery.signal.aborted) return { added: [], removed: [] }
+        // Which step of the publish a failure came from decides what the closure holds
+        // afterwards, and the cause alone cannot say: the row's write is recorded here instead.
+        let stored = false
         const published = yield* Effect.exit(
           Effect.gen(function* () {
             yield* ctx.storage.set(STORAGE_CATALOG, next.row as never)
+            stored = true
             // The check above and this write are not synchronous either, so the abort is read
             // again before the reload: a provider republished after `retire` is what the abort
             // exists to prevent, while a row written after it is read by the next process and
@@ -808,12 +812,18 @@ export default Plugin.define({
         if (Exit.isFailure(published) && (Cause.hasFails(published.cause) || Cause.hasDies(published.cause))) {
           const line = catalogPublishLine(Cause.squash(published.cause))
           notifier.notify("error", line)
-          // The publish never reached the provider, so the list this activation serves is the one
-          // it served before: the next flight measures the same change and publishes it instead
-          // of finding nothing to do and never republishing (§3.7).
-          catalog = served.catalog
-          image = served.image
-          limits = served.limits
+          // A row that never reached storage leaves a list this activation cannot serve, so the
+          // list it served before goes back and the next flight measures the same change instead
+          // of finding nothing to do and never republishing (§3.7). A reload that failed after the
+          // write keeps the discovered list: that is the list the stored row names, the one the
+          // next activation reads, and the one a host that threw after applying the transform is
+          // already serving — rolled back, a later discovery of exactly the old list would find
+          // nothing changed and publish nothing.
+          if (!stored) {
+            catalog = served.catalog
+            image = served.image
+            limits = served.limits
+          }
           return { added: [], removed: [], failure: line }
         }
         return moved
