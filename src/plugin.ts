@@ -831,13 +831,15 @@ export default Plugin.define({
           const line = catalogPublishLine(Cause.squash(published.cause))
           notifier.notify("error", line)
           // A row that never reached storage leaves a list this activation cannot serve, so the
-          // list it served before goes back and the next flight measures the same change instead
-          // of finding nothing to do and never republishing (§3.7). A reload that failed after the
+          // list it served before goes back and the next flight measures the same change instead of
+          // finding nothing to do and never republishing (§3.7). A reload that failed after the
           // write keeps the discovered list: that is the list the stored row names and the one the
           // next activation reads, and a host that threw before applying the transform still serves
-          // the list this flight replaced, so the reload is owed rather than lost. Rolled back
-          // instead, a later discovery of exactly the old list would find nothing changed and
-          // publish neither list.
+          // the list this flight replaced, so the reload is owed rather than lost. A host that
+          // threw after applying the transform already serves that list, so the retry is one
+          // redundant reload whose answer names ids already selectable — redundant, not wrong.
+          // Rolled back instead, a later discovery of exactly the old list would find nothing
+          // changed and publish neither list.
           if (!stored) {
             catalog = served.catalog
             image = served.image
