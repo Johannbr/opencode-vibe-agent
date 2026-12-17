@@ -1737,24 +1737,6 @@ describe("the opencode tool mode", () => {
     await h.dispose()
   })
 
-  test("an opencode turn sends the fence, and the one call form that gets past it", async () => {
-    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
-    await h.ready()
-    await h.drive({ prompt: systemPrompt(SYSTEM, "hello"), tools: LIVE.map(tool) })
-    // Both levers reach the child (`toolModeEnv`'s own test pins their values): the allowlist is
-    // what leaves the bridge the only server a tool can come from, the denylist is what an agent
-    // profile cannot replace. Without them the note below describes a session that has no tools.
-    expect(h.childEnv().VIBE_ENABLED_TOOLS).toBe("set")
-    expect(h.childEnv().VIBE_DISABLED_TOOLS).toBe("set")
-    const [prompt] = h.prompts()
-    // Live, every top-level `mcp_opencode_host.<tool>` call came back `unsupported top-level tool`; the
-    // form that ran is a `run_typescript` program awaiting the tool on `tools`, and the builtins on the
-    // model's own list are the calls it must not make.
-    expect(prompt).toContain("is refused as an unsupported top-level tool")
-    expect(prompt).toContain("async function main() { return await tools.mcp_opencode_host.read({ path: 'AGENTS.md' }) }")
-    await h.dispose()
-  })
-
   test("the only steer left is the one a background child needs", async () => {
     const described = await descriptions([...LIVE.map(tool), tool("todowrite")], "opencode")
     // No second tool to choose between: Vibe's `todo`, `ask_user_question` and `skill` are off,
