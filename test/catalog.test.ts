@@ -129,14 +129,34 @@ describe("A2 discovery", () => {
     // The load, the switch and the restore: nothing is written twice.
     expect(modelWrites(restored.stateDir)).toBe(3)
     expect(first.warning).toBeUndefined()
+    expect(first.restore).toBeUndefined()
 
     // The same run with the runtime refusing that third write: the catalogue is still
     // served, and the refusal is one line for the caller to log.
     const refused = fixture({ models: MODELS, refuseConfig: { configId: "model", value: MODELS[0]!.id, after: 1 } })
     const second = await discover({ binary: process.execPath, args: refused.args, env: process.env })
     expect(second.models.length).toBe(MODELS.length)
-    expect(second.warning).toContain("could not be returned to")
-    expect(second.warning).not.toContain("\n")
+    expect(second.restore).toContain("could not be returned to")
+    expect(second.restore).not.toContain("\n")
+    expect(second.warning).toBeUndefined()
+  })
+
+  // A switch's answer can be lost after the runtime already applied the write — Vibe writes
+  // `config.toml` before it replies (`vibe/acp/agent.py:1594-1602`) — so the restore is armed
+  // before the switch is sent, not after its answer arrives: a model that may have been named
+  // durably is put back on every exit, not only on the replies this side happened to read.
+  test("a switch whose answer never arrives is still put back", async () => {
+    // A refused switch is what a lost answer looks like from here: the write arrived and no
+    // answer followed. Discovery fails on it — that model's levels were never read — and the
+    // session is still returned to the model it opened with, so the last write is that model.
+    const f = fixture({ models: MODELS, refuseConfig: { configId: "model", value: MODELS[1]!.id } })
+    const error = await discover({ binary: process.execPath, args: f.args, env: process.env }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    )
+    expect(String(error)).toContain("refuses")
+    // The load, the refused switch, and the restore.
+    expect(modelValues(f.stateDir)).toEqual([MODELS[0]!.id, MODELS[1]!.id, MODELS[0]!.id])
   })
 
   // `_meta` is another process's input, so an entry that carries something other than

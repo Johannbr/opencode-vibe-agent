@@ -712,6 +712,7 @@ export default Plugin.define({
             // only for the shapes `discoveryFailureLine` names.
             .then((found) => {
               if (found.warning) notifier.notify("warning", `discovery.cleanup ${sanitize(found.warning)}`)
+              if (found.restore) notifier.notify("warning", `discovery.restore ${sanitize(found.restore)}`)
               return found
             })
             .catch((error: unknown) => {

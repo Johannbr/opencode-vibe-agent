@@ -56,8 +56,15 @@ export interface Discovery {
   readonly models: ReadonlyArray<CatalogModel>
   /** `promptCapabilities.image` from this runtime's own `initialize` (ARCHITECTURE §3.2). */
   readonly image: boolean
-  /** A teardown failure that cost no catalogue; the caller logs it. */
+  /** A teardown failure that cost no catalogue; the caller logs it as `discovery.cleanup`. */
   readonly warning?: string
+  /**
+   * A model the session could not be returned to, so the user's own configuration may be
+   * left on a model discovery named; the caller logs it as `discovery.restore`. A
+   * catalogue is served all the same, because the failure is Vibe's durable state and
+   * withholding the list would cost the provider as well.
+   */
+  readonly restore?: string
 }
 
 export interface DiscoverInput {
@@ -137,8 +144,7 @@ export async function discover(input: DiscoverInput): Promise<Discovery> {
 
 /** The one warning a caller logs, or none: a clean discovery reports nothing. */
 function withWarning(found: Discovery, warning: string | undefined): Discovery {
-  const all = oneLine(found.warning, warning)
-  return all === undefined ? found : { ...found, warning: all }
+  return warning === undefined ? found : { ...found, warning }
 }
 
 /** Two facts about the scratch area, as the single line the host logs. */
@@ -164,6 +170,15 @@ function withCleanup(failure: unknown, cleanup: Error): unknown {
     }
   }
   return new AggregateError([failure, cleanup], "vibe-agent: the request failed and its teardown also failed")
+}
+
+/**
+ * The teardown refusal with a restore refusal in front of it, as the one line this call
+ * logs: the `finally` that throws here never reaches the catalogue's own note, so a model
+ * left changed travels in this message or not at all.
+ */
+function withRestore(cleanup: DiscoveryRefused, restore: string | undefined): DiscoveryRefused {
+  return restore === undefined ? cleanup : new DiscoveryRefused(`${restore} ${cleanup.message}`)
 }
 
 /** Discovery owns its child itself: no `Sessions` disposal may stop it. */
@@ -193,8 +208,9 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
   // Vibe persists every model a config write names into the user's own configuration
   // (`vibe/acp/agent.py:1594-1602`, upstream mistral-vibe#1704), so a model made current
   // to read its levels is the user's setting changed, not this plugin's. This is what the
-  // session must be put back on before the child goes, and it is armed as the switch
-  // happens so a later step that throws cannot leave the session on the wrong model.
+  // session must be put back on before the child goes, armed before the switch is sent
+  // because the runtime writes before it answers: a reply that never arrives must not
+  // leave the session on a model the user did not choose.
   let restoreTo: { readonly sessionId: string; readonly model: string } | undefined
   try {
     if (input.signal?.aborted) throw new DiscoveryRefused("vibe-agent: discovery was stopped")
@@ -206,6 +222,9 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
     // The first advertisement can predate the remote catalog; one write loads it. Because
     // that write is durable, it repeats the model the session is already on: the remote
     // catalogue is fetched all the same, and the user's pick is not discovery's to change.
+    // A runtime that advertises no current value leaves nothing to repeat, and the first
+    // advertised value loads the catalogue then: no catalogue at all costs the provider,
+    // so that is the one write discovery cannot make a no-op.
     const load = original ?? models[0]
     const loaded = load === undefined ? undefined : await client.setConfigOption(opened.sessionId, "model", load)
     if (loaded) {
@@ -221,9 +240,9 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
       // switching is what is left for a runtime that names them nowhere else.
       const levels = levelsOf(current, id)
       if (levels === undefined && id !== currentModel(current)) {
+        if (original !== undefined) restoreTo ??= { sessionId: opened.sessionId, model: original }
         const response = await client.setConfigOption(opened.sessionId, "model", id)
         current = response.configOptions ?? current
-        if (original !== undefined) restoreTo ??= { sessionId: opened.sessionId, model: original }
       }
       const name = optionValueName(current, "model", id) ?? id
       const context = input.limits?.context(id)
@@ -245,7 +264,6 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
   } catch (error) {
     failure = error
   } finally {
-    input.signal?.removeEventListener("abort", onAbort)
     if (restoreTo !== undefined) {
       try {
         await client.setConfigOption(restoreTo.sessionId, "model", restoreTo.model)
@@ -255,11 +273,18 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
         restore = `vibe-agent: the discovery session could not be returned to ${restoreTo.model} (${message(error)}).`
       }
     }
+    // The listener outlives the restore, which has no deadline of its own: it is what lets
+    // a host teardown unblock a child that stopped answering.
+    input.signal?.removeEventListener("abort", onAbort)
     const cleanup = await closed(client, input.containment ?? "job")
-    if (cleanup !== undefined) throw withCleanup(failure, cleanup)
+    // Two facts, one line: a throw here is the only path the catalogue's own note cannot
+    // take, so a restore the runtime refused rides in the refusal it would be lost behind.
+    if (cleanup !== undefined) throw withCleanup(failure, withRestore(cleanup, restore))
   }
-  if (failure !== undefined) throw failure
-  return withWarning(found ?? { models: [], image: false }, restore)
+  // `found` is set only where the try reached its end; every other exit left its own error
+  // in `failure`, and that is what the caller gets.
+  if (found === undefined) throw failure
+  return restore === undefined ? found : { ...found, restore }
 }
 
 function option(options: readonly ConfigOption[], id: string): ConfigOption | undefined {
