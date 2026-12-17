@@ -13,8 +13,11 @@ version = "0.5.0"
 contract = "1.21"
 description = "Shows the plugin's warnings and errors where the desktop app can interrupt: a toast in the window, an OS notification when it is not in front."
 entry = "init.js"
-# `servers`: the log is replayed over the plugin's own rpc on the server this window works with.
-# Toast and Notifications are host chrome and name no capability of their own.
+# `servers`: the entry calls `Server` (the rpc that asks for the log, and the stream that carries it)
+# and `Servers` (`Current`, `Changed`). Declaration is default-deny and no shipped source maps a
+# capability to a service, so this flag is the closest entry in the enum and an assumption: a live
+# run is what confirms the call reaches the server. Toast and Notifications are host chrome and name
+# no capability at all.
 capabilities = ["servers"]
 authors = ["the opencode-vibe-agent authors"]
 license = "MIT"
