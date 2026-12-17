@@ -30,7 +30,9 @@ Vibe home.
 ## Requirements
 
 - **OpenCode V2**, built against `@opencode/plugin` 2.6.0 and the AI SDK `LanguageModelV3` interface. It works on
-  2.4.2 and later; the desktop app shows this plugin's notices from 2.6.0 on ([The startup notice](#the-startup-notice)).
+  2.4.2 and later. A desktop app of 2.4.2 through 2.5.x loads no notice from this package, so there the TUI is where
+  they appear; 2.6.0's shows them through the Psychoscript plugin the package ships
+  (`src/gui-experimental/plugin.toml`) ([The startup notice](#the-startup-notice)).
 - **The official `vibe-acp` runtime, 3.2.2 or newer** (3.2.3 and 3.2.4 are the versions this line is tested on),
   installed and signed in. The plugin never downloads it. A missing
   or older runtime does not fail activation: the provider registers one placeholder model (`vibe-not-installed` /
