@@ -29,7 +29,7 @@
     ".": "./src/plugin.ts",
     "./plugin": "./src/plugin.ts",
     "./tui": "./src/tui.ts",
-    "./gui-experimental": "./src/gui-experimental.cjs"
+    "./gui-experimental": "./src/gui-experimental/plugin.toml"
   },
   "files": [
     "src",
