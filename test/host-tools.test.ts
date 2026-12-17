@@ -1869,6 +1869,80 @@ ${SYSTEM}`)])
     await h.dispose()
   })
 
+  /**
+   * The loader line follows the catalogue's element, not the sentences around it: a host that
+   * rewords the prose still gets the catalogue pointed at the loader this session can call.
+   * The ids are the host's, a 2.6.0 MCP server's `<server>:<skill>` among them, and the
+   * rewrite re-emits them untouched.
+   */
+  test.each([
+    [
+      "reworded prose",
+      [
+        "Skills give you specialized instructions and workflows for particular tasks.",
+        "Load one with the loader when a task matches its description.",
+        "<available_skills>",
+        "  <skill>",
+        "    <id>vibe-agent-host-tools</id>",
+        "    <name>vibe-agent-host-tools</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+      [
+        "Skills give you specialized instructions and workflows for particular tasks.",
+        "Load one with the loader when a task matches its description.",
+        "<available_skills>",
+        "Load every listed skill with `mcp_opencode_host.skill`.",
+        "  <skill>",
+        "    <id>vibe-agent-host-tools</id>",
+        "    <name>vibe-agent-host-tools</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+    ],
+    [
+      "a 2.6.0 catalogue whose ids name their MCP server",
+      [
+        "Skills provide specialized instructions and workflows for specific tasks.",
+        "Use the skill tool to load a skill when a task matches its description.",
+        "<available_skills>",
+        "  <skill>",
+        "    <id>shadcn:add-component</id>",
+        "    <name>add-component</name>",
+        "    <description>Add a shadcn component.</description>",
+        "  </skill>",
+        "  <skill>",
+        "    <id>my%2Fserver:lint</id>",
+        "    <name>lint</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+      [
+        "Skills provide specialized instructions and workflows for specific tasks.",
+        "Use the mcp_opencode_host.skill tool to load a skill when a task matches its description.",
+        "<available_skills>",
+        "Load every listed skill with `mcp_opencode_host.skill`.",
+        "  <skill>",
+        "    <id>shadcn:add-component</id>",
+        "    <name>add-component</name>",
+        "    <description>Add a shadcn component.</description>",
+        "  </skill>",
+        "  <skill>",
+        "    <id>my%2Fserver:lint</id>",
+        "    <name>lint</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+    ],
+  ])("the seed points the catalogue at the bridged loader by its structure: %s", async (_what, block, rewritten) => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await h.ready()
+    await h.drive({ prompt: systemPrompt(block.join("\n"), "hello"), tools: [tool("skill")] })
+    const note = NOTE(NAMED("mcp_opencode_host.skill"), "`mcp_opencode_host.skill` for `skill`", "")
+    expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${note}\n${rewritten.join("\n")}`)])
+    await h.dispose()
+  })
+
   test("vibe mode forwards OpenCode's skill wording untouched, because Vibe's own skill tool loads them", async () => {
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [] })
     await h.ready()
