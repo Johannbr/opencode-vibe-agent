@@ -1031,15 +1031,18 @@ session the host's history stands for.
 
 #### Waiting on Vibe
 
-- **In `"opencode"` mode, Vibe still lists five of its own tools to the model.** `read_file`, `write_file`, `edit`,
-  `bash` and `skill` stay in the model's own list on 3.2.3 and 3.2.4 whatever the six levers say, and every call to one
-  of them is denied. OpenCode's tools are deferred MCP tools there, which that list does not carry and the
-  `search_tool_functions` calls observed here did not return, so the exact `mcp_opencode_host.<tool>` names in the
-  session's opening note are the route the model has ([Tool modes](#tool-modes)). Live runs on 3.2.3 and 3.2.4 call the
-  bridged tools first, with no denied call. Upstream:
+- **In `"opencode"` mode, Vibe still lists five of its own tools to the model, and a bridged tool is callable only from
+  inside a program.** `read_file`, `write_file`, `edit`, `bash` and `skill` stay in the model's own list on 3.2.3 and
+  3.2.4 whatever the six levers say, and every call to one is denied; `search_tool_functions` and `run_typescript` stay
+  beside them and run. A server declared on the ACP session is programmatic-only, so a bridged call is written
+  `await tools.mcp_opencode_host.<tool>(…)` in an `async function main()`, a top-level call named
+  `mcp_opencode_host.<tool>` is refused with `unsupported top-level tool`, and the program it runs in has a 60 s budget:
+  a call after that is not made, and `run_typescript` returns `ProgramBudgetExceeded`
+  ([docs/upstream/acp-mcp-model-access.md](docs/upstream/acp-mcp-model-access.md),
+  [Long calls, asks and wakes](#long-calls-asks-and-wakes)). The session's opening note names each bridged tool by that
+  call name, so the route is in the model's own instructions ([Tool modes](#tool-modes)). Upstream:
   [mistral-vibe#1552](https://github.com/mistralai/mistral-vibe/issues/1552),
-  [mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692), draft
-  [docs/upstream/acp-mcp-model-access.md](docs/upstream/acp-mcp-model-access.md).
+  [mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692).
 - **In `"opencode"` mode, a native Vibe call is detected only when Vibe announces it.** A call arrives as a tool update —
   first sight, with the verdict at its terminal update — and `session/new` reports no tool list, so the plugin cannot
   refuse one before it starts ([docs/upstream/effective-tools-meta.md](docs/upstream/effective-tools-meta.md)). A
