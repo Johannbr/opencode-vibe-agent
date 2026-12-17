@@ -454,9 +454,12 @@ smaller: it renders the whole visible history.
 Only what the prompt carried is recorded. A catch-up records the assistant ids it rendered; a seed records the ids of
 the answers that sit in the prompt it sent — before its last user message and, when a host stamps the stored ids onto
 the provider prompt, only those it still lists. The provider prompt type carries no id, so that filter is a host
-courtesy rather than a contract, and the rule above holds without it. Recording is gated on Vibe taking the prompt: a
-refused prompt, a fence or a crash records neither `seen` nor `foreign`, so the next turn renders and sends the same
-delta rather than skipping history. Both are counts and ids, never the text those messages carried (§3.1, README).
+courtesy rather than a contract, and the rule above holds without it. A lag — the host has not stored the message
+being sent — takes the history's user messages as proven in the prompt, in order, and the answers between and after
+them as rendered too, which a host that stamps no message ids cannot check further. Recording is gated on Vibe taking
+the prompt: a refused prompt, a fence or a crash records neither `seen` nor `foreign`, so the next turn renders and
+sends the same delta rather than skipping history. Both are counts and ids, never the text those messages carried
+(§3.1, README).
 
 A delta cannot precede a command: Vibe runs one only when the prompt opens with it (§3.2), so a command request is
 answered alone. A command adds no message to Vibe's history, so the delta is still undelivered there; a later request,
