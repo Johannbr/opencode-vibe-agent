@@ -56,7 +56,7 @@ opencode plugin add opencode-vibe-agent
 ```
 
 The command installs the package from npm and adds it to your global OpenCode configuration. To pin a release, name it:
-`opencode plugin add opencode-vibe-agent@0.5.0`.
+`opencode plugin add opencode-vibe-agent@0.5.1`.
 
 To edit the configuration by hand instead, add the package to OpenCode's plugin list. Put it in
 `~/.config/opencode/opencode.json` for every project, or in `opencode.json` at the root of one project:
@@ -82,7 +82,7 @@ To stay on one release, pin the version in the specifier — OpenCode installs e
 
 ```json
 {
-  "plugins": ["opencode-vibe-agent@0.5.0"]
+  "plugins": ["opencode-vibe-agent@0.5.1"]
 }
 ```
 
@@ -495,14 +495,14 @@ level.
 
 Four things start a refresh. Activation does, and the background tick does every six hours from activation, so a list a
 fresh cache served can be up to about twelve hours old before the tick replaces it. A request for a model this provider
-does not hold does too, when the client submits over the server API — the desktop app, the web UI, the SDK,
+does not hold does too, but only when the client submits over the server API — the desktop app, the web UI, the SDK,
 `opencode serve` — because OpenCode reports that refusal as a session failure event; the refresh that follows publishes
 the model, and the resend works. `/vibe-refresh-models` does it on demand: it submits nothing to Vibe, so it runs
 whichever model the session is on, and it answers in one line — the model ids that were added or removed, `no change`,
 or the line a failed discovery wrote ([Vibe commands](#vibe-commands)). The TUI and
 `opencode run` raise no such event: the TUI refuses an unlisted model itself, before sending, and
-`opencode run -m vibe-agent/<id>` fails with nothing raised, so after adding a model on either, run the command rather
-than waiting for the tick.
+`opencode run -m vibe-agent/<id>` fails with nothing raised, so after adding a model on either, run
+`/vibe-refresh-models` rather than waiting for the tick.
 
 Choosing `Default` in the variant menu means **no variant**, so the model runs with Vibe's own `thinking` setting. Every
 other menu entry is an explicit level. Discovery publishes the strongest level a model advertises as its settings, which
@@ -1113,8 +1113,9 @@ session the host's history stands for.
   OpenCode's UI attributes
   a relayed approval to the session, not to a specific message.
 - **A model added to Vibe after the last refresh is refused by OpenCode, before a request reaches this plugin.** The
-  client reports `Model unavailable`, and with another provider configured OpenCode can answer the same prompt on a
-  different configured model instead. A client that submits over OpenCode's server API — the desktop app, the web UI, the
+  client reports `Model unavailable`; with another provider configured, OpenCode 2.6.0 can answer the same prompt on a
+  different configured model instead, and then no refresh starts, so `/vibe-refresh-models` is how the new model is
+  picked up. A client that submits over OpenCode's server API — the desktop app, the web UI, the
   SDK, `opencode serve` — reports that refusal as a session failure event, and the plugin's refresh runs from it, so the
   resend after the refresh works; `/vibe-refresh-models` makes the model appear without one. The
   TUI refuses an unlisted model itself, before sending, and `opencode run -m` fails with no event at all: there the

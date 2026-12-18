@@ -32,6 +32,12 @@ All notable changes to this project are documented here. The format follows
   `catalog.empty`, no notice — and `/vibe-refresh-models` named a model the provider did not hold until the next
   process. The flight now hands the transform the discovered catalogue before the reload, and a write that failed
   restores the list that was there, so the next flight measures the same change and republishes it.
+- **A removed session directory no longer crashes OpenCode.** A `vibe-acp` spawn whose working directory was gone
+  surfaced as an uncaught `uv_spawn ENOENT`; a directory that is not there is now refused before the spawn, with one log
+  line naming the directory and the reason, no spare is warmed for it, and a turn there fails with a sentence naming it.
+- **The desktop notice plugin declares the capability its server call needs.** `plugin.toml` declared `"servers"`, which
+  covers only server-source registration and switching, so OpenCode's default-deny refused the window half's
+  `Server.RpcAsync` replay; it now declares `"server-write"`, the capability contract 1.21 requires for that call.
 
 ### Added
 
