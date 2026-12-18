@@ -137,10 +137,10 @@ test("a child that cannot start rejects its start and leaves nothing running", a
       // seam keeps the case about the spawn failure instead of the machine's jobs.
       { contain: () => ({ active: () => 0, terminate: () => {}, close: () => {} }) },
     )
-    // One event-loop turn: the failure arrives on a later tick than the spawn call.
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    expect(escaped).toHaveLength(0)
+    // The rejection is the observable condition: it settles on the same child
+    // `error` event that would otherwise have escaped as an uncaught exception.
     await expect(spawned.started).rejects.toThrow(/ENOENT|Executable not found/)
+    expect(escaped).toHaveLength(0)
     expect(running()).toBe(0)
   } finally {
     process.off("uncaughtException", listener)

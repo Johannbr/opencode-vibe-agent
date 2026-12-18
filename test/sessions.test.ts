@@ -1434,8 +1434,8 @@ describe("the pre-started spare", () => {
   })
 
   // §2.4: a location whose directory is gone is a soft failure with one line, never an
-  // uncaught exception. A spawn that cannot enter its cwd fails asynchronously, as the
-  // child's own error event, so it used to escape the synchronous catch meant to report it.
+  // uncaught exception. The refusal is synchronous now, at the launcher's cwd check; the
+  // asynchronous spawn escape itself is pinned by the process test.
   test("a warm for a removed directory starts no spare and reports it once", async () => {
     const h = harness({})
     const escaped: unknown[] = []
@@ -1444,8 +1444,6 @@ describe("the pre-started spare", () => {
     try {
       rmSync(h.cwd, { recursive: true, force: true })
       h.sessions.warm(h.cwd)
-      // The failure is delivered on a later tick, after `warm` has returned.
-      await new Promise((resolve) => setTimeout(resolve, 200))
       expect(escaped).toHaveLength(0)
       expect(h.entries("start")).toHaveLength(0)
       expect(spareOf(h)).toBeUndefined()
