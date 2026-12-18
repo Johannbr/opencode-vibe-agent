@@ -1114,8 +1114,8 @@ session the host's history stands for.
   a relayed approval to the session, not to a specific message.
 - **A model added to Vibe after the last refresh is refused by OpenCode, before a request reaches this plugin.** The
   client reports `Model unavailable`; with another provider configured, OpenCode 2.6.0 can answer the same prompt on a
-  different configured model instead, and then no refresh starts, so `/vibe-refresh-models` is how the new model is
-  picked up. A client that submits over OpenCode's server API — the desktop app, the web UI, the
+  different configured model instead, and then no automatic refresh starts from it, so `/vibe-refresh-models` is how
+  the new model is picked up. A client that submits over OpenCode's server API — the desktop app, the web UI, the
   SDK, `opencode serve` — reports that refusal as a session failure event, and the plugin's refresh runs from it, so the
   resend after the refresh works; `/vibe-refresh-models` makes the model appear without one. The
   TUI refuses an unlisted model itself, before sending, and `opencode run -m` fails with no event at all: there the
