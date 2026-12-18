@@ -32,7 +32,10 @@ import {
   catalogEmptyLine,
   catalogPublishLine,
   catalogueFromCache,
+  MISSING_MODEL_EVENTS,
+  missingModel,
   catalogueRefresh,
+  commandRaise,
   discoveryFailureLine,
   discoveryFailureLog,
   discoveryInput,
@@ -51,14 +54,19 @@ import {
   hostToolsNarrowing,
   type CommandDomain,
   type CommandEntry,
+  type CommandNotice,
+  type CommandRefresh,
   type CommandSubmission,
   type CommandSubmitter,
+  type CatalogueDiff,
   type ModelRequestEvent,
   type ProviderCatalog,
 } from "../src/plugin.ts"
 import type { CatalogModel } from "../src/catalog.ts"
 import type { Runtime } from "../src/runtime/locate.ts"
 import { VibeLanguageModel, providerOptions } from "../src/model/language-model.ts"
+import { NoticeChannel } from "../src/notices.ts"
+import { Notifier } from "../src/notify.ts"
 import { register } from "../src/runtime/router.ts"
 import { parts, text, userPrompt, harness, waitFor, type Harness } from "./lib/harness.ts"
 
@@ -878,6 +886,95 @@ describe("the Vibe commands", () => {
   })
 })
 
+describe("the catalogue command", () => {
+  /** A refresh the plugin would hand the command, and what the command raised with it. */
+  interface RecordedRefresh {
+    readonly refresh: CommandRefresh
+    readonly raised: CommandNotice[]
+  }
+
+  function recordingRefresh(diff: CatalogueDiff): RecordedRefresh {
+    const raised: CommandNotice[] = []
+    return { raised, refresh: { run: async () => diff, raise: (notice) => raised.push(notice) } }
+  }
+
+  test("it refreshes without submitting a prompt, and answers with the ids that moved", async () => {
+    // The model a session is on is exactly the one that can be missing, so a command that
+    // submitted anything would fail the same way the request did. The answer is the diff.
+    const { domain, added } = recordingCommands()
+    const { submitter, submitted } = recordingPrompt()
+    const { refresh, raised } = recordingRefresh({ added: ["deepseek-v4-1-flash-1017"], removed: ["zai-glm-5-3-flash"] })
+    await Effect.runPromise(Effect.scoped(registerCommands(domain, submitter, refresh)))
+    const entry = added.find((command) => command.name === "vibe-refresh-models")
+    if (entry === undefined) throw new Error("vibe-refresh-models was not registered")
+    await Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "   " }, delivery: "steer" }))
+    expect(submitted).toEqual([])
+    expect(raised).toEqual([
+      { level: "warning", message: "models added: deepseek-v4-1-flash-1017; models removed: zai-glm-5-3-flash" },
+    ])
+  })
+
+  test("a refresh that found nothing new says so, and one that failed reports the failure", async () => {
+    // Table-driven, because both answers come from the same line: "no change" is what a
+    // user reads when the list is current, and the failure is the sentence the refresh
+    // already raised — the same one, said again as the command's own answer.
+    for (const [description, diff, expected] of [
+      ["nothing moved", { added: [], removed: [] }, { level: "warning", message: "no change" }],
+      [
+        "discovery failed",
+        { added: [], removed: [], failure: "discovery.failed stopped" },
+        { level: "error", message: "discovery.failed stopped" },
+      ],
+    ] as const) {
+      const { domain, added } = recordingCommands()
+      const { refresh, raised } = recordingRefresh(diff)
+      await Effect.runPromise(Effect.scoped(registerCommands(domain, { prompt: () => Effect.void }, refresh)))
+      const entry = added.find((command) => command.name === "vibe-refresh-models")
+      if (entry === undefined) throw new Error("vibe-refresh-models was not registered")
+      await Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "" }, delivery: "steer" }))
+      expect(raised, description).toEqual([expected])
+    }
+  })
+
+  test("every run answers, and a failure the refresh logged stays one line", async () => {
+    // The answer is about the run that just happened (§3.7), so it is not the repeat §3.11
+    // drops: a user who runs the command twice with nothing changed reads two answers. It is
+    // shown rather than written, because every outcome it reports is either a failure the
+    // refresh already logged or a fact about the catalogue (§3.11).
+    const lines: string[] = []
+    const published: string[] = []
+    const channel = new NoticeChannel()
+    channel.attach((entry) => published.push(entry.message))
+    const notifier = new Notifier({ write: (line) => lines.push(line), sink: (entry) => channel.accept(entry) })
+    let diff: CatalogueDiff = { added: [], removed: [] }
+    const { domain, added } = recordingCommands()
+    await Effect.runPromise(
+      Effect.scoped(
+        registerCommands(
+          domain,
+          { prompt: () => Effect.void },
+          { run: async () => diff, raise: commandRaise(notifier) },
+        ),
+      ),
+    )
+    const entry = added.find((command) => command.name === "vibe-refresh-models")
+    if (entry === undefined) throw new Error("vibe-refresh-models was not registered")
+    const run = () =>
+      Effect.runPromise(entry.execute({ sessionID: "session-1", prompt: { text: "" }, delivery: "steer" }))
+    await run()
+    await run()
+    expect(lines).toEqual([])
+    expect(published).toEqual(["no change", "no change"])
+    // The refresh raises the failure itself, and the command answers with the same sentence:
+    // the log keeps the one line, and a second notice reaches the surface that shows it.
+    notifier.notify("error", "discovery.failed stopped")
+    diff = { added: [], removed: [], failure: "discovery.failed stopped" }
+    await run()
+    expect(lines).toEqual(["[vibe-agent] discovery.failed stopped"])
+    expect(published.slice(2)).toEqual(["discovery.failed stopped", "discovery.failed stopped"])
+  })
+})
+
 describe("the inbox subscription", () => {
   test("a cancellation is listened to beside the enqueue and the delivery change", () => {
     // The three events are everything the host says about the inbox: an enqueue is a
@@ -890,6 +987,29 @@ describe("the inbox subscription", () => {
       "session.inbox.delivery.changed",
       "session.inbox.cancelled",
     ])
+  })
+})
+
+describe("the missing-model trigger", () => {
+  test("only an error naming a `vibe-agent` model this host does not publish starts a refresh", () => {
+    // The request that failed cannot be saved: `SessionRunnerModel.select` refuses a model
+    // its provider does not list before this plugin is called at all (§3.7). What the error
+    // buys is the resend — and only for this provider, because another provider's
+    // unavailable model is not a catalogue this plugin can refresh.
+    expect(missingModel("Model unavailable: vibe-agent/deepseek-v4-1-flash-1017")).toBe(true)
+    for (const message of [
+      "Model unavailable: openai/gpt-5",
+      "Model unavailable: vibe-agent/",
+      "Model unavailable: vibe-agentx/deepseek-v4-1-flash-1017",
+      "Model unavailable: azure-cognitive-services/gpt-4. This provider has been deprecated; use azure/gpt-4 instead.",
+      "rate limit reached for vibe-agent/deepseek-v4-1-flash-1017",
+      "",
+    ]) {
+      expect(missingModel(message), String(message)).toBe(false)
+    }
+    // The two events that carry a request's own failure, with the same `error.message` on
+    // 2.4.2 and 2.6.0: a failed step, and an execution that failed before one existed.
+    expect([...MISSING_MODEL_EVENTS]).toEqual(["session.step.failed", "session.execution.failed"])
   })
 })
 

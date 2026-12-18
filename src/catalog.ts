@@ -56,8 +56,15 @@ export interface Discovery {
   readonly models: ReadonlyArray<CatalogModel>
   /** `promptCapabilities.image` from this runtime's own `initialize` (ARCHITECTURE §3.2). */
   readonly image: boolean
-  /** A teardown failure that cost no catalogue; the caller logs it. */
+  /** A teardown failure that cost no catalogue; the caller logs it as `discovery.cleanup`. */
   readonly warning?: string
+  /**
+   * A model the session could not be returned to, so the user's own configuration may be left on a
+   * model discovery named; the caller logs it as `discovery.restore`. The catalogue is served all
+   * the same, because the failure is Vibe's durable state and withholding it would cost the
+   * provider as well.
+   */
+  readonly restore?: string
 }
 
 export interface DiscoverInput {
@@ -165,6 +172,30 @@ function withCleanup(failure: unknown, cleanup: Error): unknown {
   return new AggregateError([failure, cleanup], "vibe-agent: the request failed and its teardown also failed")
 }
 
+/**
+ * Two facts, one message: a restore refusal in front of the failure it would be lost behind. The
+ * `finally` that throws here never reaches the catalogue's own note, so a model left changed
+ * travels in this message or not at all. The failure keeps its own type, because that is what the
+ * host reads to decide what to do; an error that cannot take the sentence is replaced by this
+ * module's refusal, which names both facts anyway.
+ */
+function withRestore<Failure>(failure: Failure, restore: string | undefined): Failure | DiscoveryRefused {
+  if (restore === undefined) return failure
+  if (failure instanceof Error) {
+    try {
+      Object.defineProperty(failure, "message", {
+        value: `${restore} ${failure.message}`,
+        configurable: true,
+        writable: true,
+      })
+      return failure
+    } catch {
+      // A frozen error cannot carry the sentence.
+    }
+  }
+  return new DiscoveryRefused(`${restore} ${message(failure)}`)
+}
+
 /** Discovery owns its child itself: no `Sessions` disposal may stop it. */
 const OWNER = Symbol("vibe-agent.discovery")
 
@@ -187,14 +218,27 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
   }
   input.signal?.addEventListener("abort", onAbort, { once: true })
   let failure: unknown
+  let found: Discovery | undefined
+  let restore: string | undefined
+  // Vibe persists every model a config write names into the user's own configuration
+  // (`vibe/acp/agent.py:1594-1602`, upstream mistral-vibe#1704), so a model made current to read
+  // its levels is the user's setting changed. The restore is armed before the switch is sent
+  // because the runtime writes before it answers. A host that stops discovery first is the one
+  // exit that cannot hold: `onAbort` closes this connection, and a teardown must not wait.
+  let restoreTo: { readonly sessionId: string; readonly model: string } | undefined
   try {
     if (input.signal?.aborted) throw new DiscoveryRefused("vibe-agent: discovery was stopped")
     const capabilities = await client.initialize()
     const opened = await client.newSession(cwd)
     let options = opened.configOptions ?? []
     let models = selectValues(options, "model")
-    // The first advertisement can predate the remote catalog; one write loads it.
-    const loaded = models.length === 0 ? undefined : await client.setConfigOption(opened.sessionId, "model", models[0]!)
+    const original = currentModel(options)
+    // The first advertisement can predate the remote catalog; one write loads it. Because that
+    // write is durable it repeats the model the session is already on, so the user's pick is not
+    // discovery's to change. A runtime that advertises no current value leaves nothing to repeat,
+    // and the first advertised value loads the catalogue then: no catalogue costs the provider.
+    const load = original ?? models[0]
+    const loaded = load === undefined ? undefined : await client.setConfigOption(opened.sessionId, "model", load)
     if (loaded) {
       options = loaded.configOptions ?? options
       const refreshed = selectValues(options, "model")
@@ -208,6 +252,7 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
       // switching is what is left for a runtime that names them nowhere else.
       const levels = levelsOf(current, id)
       if (levels === undefined && id !== currentModel(current)) {
+        if (original !== undefined) restoreTo ??= { sessionId: opened.sessionId, model: original }
         const response = await client.setConfigOption(opened.sessionId, "model", id)
         current = response.configOptions ?? current
       }
@@ -225,17 +270,33 @@ async function session(input: DiscoverInput, cwd: string): Promise<Discovery> {
       if (vision !== undefined) entry.vision = vision
       catalog.push(entry)
     }
-    // The catalogue leaves only through the close below: a `throw` in the `finally`
-    // overrides this return, so an unproven teardown can never hand one back.
-    return { models: catalog, image: capabilities.image }
+    // The catalogue leaves only through the close below: a `throw` in the `finally` ends
+    // this call, so an unproven teardown can never hand one back.
+    found = { models: catalog, image: capabilities.image }
   } catch (error) {
     failure = error
-    throw error
   } finally {
+    if (restoreTo !== undefined) {
+      try {
+        await client.setConfigOption(restoreTo.sessionId, "model", restoreTo.model)
+      } catch (error) {
+        // The catalogue, when there is one, was established before this: a refused restore costs
+        // one line for the caller, never the catalogue (§2.4). A failed discovery carries the
+        // sentence on that failure instead.
+        restore = `vibe-agent: the discovery session could not be returned to ${restoreTo.model} (${message(error)}).`
+      }
+    }
+    // The listener outlives the restore, which has no deadline of its own.
     input.signal?.removeEventListener("abort", onAbort)
     const cleanup = await closed(client, input.containment ?? "job")
-    if (cleanup !== undefined) throw withCleanup(failure, cleanup)
+    // A throw here is the only path the catalogue's own note cannot take, so a restore the runtime
+    // refused rides in the refusal it would be lost behind.
+    if (cleanup !== undefined) throw withCleanup(failure, withRestore(cleanup, restore))
   }
+  // `found` is set only where the try reached its end; every other exit left its own error in
+  // `failure`, with a restore the runtime refused in front of its reason.
+  if (found === undefined) throw withRestore(failure, restore)
+  return restore === undefined ? found : { ...found, restore }
 }
 
 function option(options: readonly ConfigOption[], id: string): ConfigOption | undefined {

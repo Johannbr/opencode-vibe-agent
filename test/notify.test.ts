@@ -148,6 +148,21 @@ describe("the sink", () => {
   })
 })
 
+describe("a command's answer", () => {
+  test("stays news in a surface whose shown-set outlives this activation", async () => {
+    // The count an answer is numbered by belongs to this activation, while the TUI's and the
+    // desktop app's shown-set does not: a plugin reload starts the count again, so an id that
+    // began at `.1` would be dropped as a repeat of the answer the activation before it raised
+    // (§3.7, §3.10). The instant the notice carries is what tells two activations apart.
+    const before = rig()
+    const after = rig()
+    before.notifier.notify("error", "discovery.failed stopped", { again: true })
+    await Bun.sleep(2)
+    after.notifier.notify("error", "discovery.failed stopped", { again: true })
+    expect(before.sunk[0]?.id).not.toBe(after.sunk[0]?.id)
+  })
+})
+
 describe("a surface that fails", () => {
   test("it costs the log line nothing", () => {
     // A TUI that was disposed under a notice must not turn a warning into an exception in the

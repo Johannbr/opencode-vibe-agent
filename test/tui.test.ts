@@ -8,7 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginOptions } from "@opencode/plugin"
 import { LOG_FILE, logDirectory } from "../src/log.ts"
-import type { Notice } from "../src/notices.ts"
+import { notice, type Notice } from "../src/notices.ts"
 import type { ToastOptions } from "../src/notify.ts"
 import { startupNotices, startupSurface, startupToast, type NoticeHost, type StartupOptions } from "../src/tui.ts"
 
@@ -262,12 +262,13 @@ describe("the notices the TUI shows", () => {
   test("the same problem is not toasted twice, whatever raised it first", async () => {
     // Both readings of one missing runtime: the server's, replayed from its log, and this
     // process's own probe. One sentence, one toast — a second one would arrive in different
-    // words and read as two problems.
+    // words and read as two problems. The replayed notice is built the way the server builds
+    // one, so it carries the id that names it (§3.10).
     const [raised] = await startupNotices({}, locate("3.1.9"))
     expect(raised?.level).toBe("error")
     const rig = surface({
       version: "3.1.9",
-      pending: async () => ({ notices: [{ id: "error-1", level: "error", title: "Vibe Agent", message: raised?.message ?? "", at: 1 }] }),
+      pending: async () => ({ notices: [notice("error", raised?.message ?? "", 1)] }),
     })
     await rig.start()
     expect(rig.shown).toHaveLength(1)

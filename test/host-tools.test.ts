@@ -487,8 +487,8 @@ const BRIDGE_TOOLS =
   "This block's tools and skills are OpenCode's: reach them through your mcp_opencode_host tools, and read a bridged " +
   "tool's description before its first call."
 const BRIDGE_SKILL =
-  "Load a listed skill with mcp_opencode_host.skill; read vibe-agent-host-tools before delegating, asking, or " +
-  "tracking todos."
+  "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: 'vibe-agent-host-tools' })` in " +
+  "`run_typescript`; read vibe-agent-host-tools before delegating, asking, or tracking todos."
 
 /** One seed case: what it is, the host tools it passes, the skill it registered, its note. */
 type SeedCase = [string, readonly string[] | undefined, string | undefined, string]
@@ -1684,8 +1684,8 @@ describe("a parked bridged call", () => {
 
 /**
  * `"opencode"` mode (ARCHITECTURE §4.6): the child environment switches Vibe's own tools off, so
- * every host tool is bridged, the note names them for a model that cannot discover a deferred one,
- * and a bridge that cannot serve them refuses the turn instead of running a session with no tools.
+ * every host tool is bridged, the note gives the call form for a model that has no other way to write
+ * one, and a bridge that cannot serve them refuses the turn instead of running a session with no tools.
  */
 describe("the opencode tool mode", () => {
   test("with no toolMode anywhere, a turn's child gets the \"opencode\" levers", async () => {
@@ -1754,22 +1754,41 @@ describe("the opencode tool mode", () => {
         "Do not wait or poll for it: finish your remaining steps and end the turn. Put a model the user names in " +
         "`model` exactly as written (`provider/model` or `provider/model#variant`) and call at once; leave `model` " +
         'out when the user names none. A wrong id fails with `Model "<provider>/<id>" is not available.` and starts ' +
-        "nothing; only then look the id up inside `mcp_opencode_host.execute` with " +
-        "`await tools.opencode.models({ provider, query })`. `agent` takes a subagent, such as OpenCode's built-in " +
+        "nothing; only then run `await tools.opencode.models({ provider, query })` inside " +
+        "`tools.mcp_opencode_host.execute(...)` from `run_typescript`. `agent` takes a subagent, such as OpenCode's built-in " +
         `\`general\` or \`explore\`; a primary agent fails. ${tool("subagent").description!}`,
     )
   })
 
-  const NOTE = (subject: string, map: string, tail: string) =>
-    `${subject} Vibe's own tools do not exist here; a call to one is denied.` +
-    `${map.length === 0 ? "" : ` Use ${map}.`}` +
-    ` Never sleep or poll; after starting background work, end the turn: the result arrives as a message.${tail}`
-
-  const NAMED = (names: string) =>
-    "This block's tools and skills are OpenCode's: use the tools named here, by their exact name — " +
-    `${names}.`
-  const NONE =
-    "This block's tools and skills are OpenCode's: this request carried none, so nothing is bridged for it."
+  /**
+   * The sentence the note opens with in this mode: the list the model can see, by name, the builtins a
+   * call to which is denied. Written out, because that list is the trap the note exists to close — the
+   * model reads a tool it has as a tool it can call.
+   */
+  const DENIED =
+    "Your tool list is Vibe's own — `read_file`, `write_file`, `edit`, `bash`, `skill` — and every call to one of " +
+    "them is denied. Never call any of them."
+  /**
+   * The one literal example the note carries, and the only form that ran: a bare top-level
+   * `mcp_opencode_host.read` was rejected by the runtime as `unsupported top-level tool`.
+   */
+  const EXAMPLE =
+    "`{\"code\": \"async function main() { return await tools.mcp_opencode_host.read({ path: 'AGENTS.md' }) }\"}`"
+  /**
+   * The example a session with no `read` gets: the generic form, because a literal call on a tool the
+   * session does not have is a call the model cannot make.
+   */
+  const GENERIC =
+    "`{\"code\": \"async function main() { return await tools.mcp_opencode_host.<tool>({ ... }) }\"}`"
+  /** `"opencode"` mode's note: the denied list, the refused call, the form that runs, the tools, the tail. */
+  const NOTE = (tools: string, tail: string, example = EXAMPLE) =>
+    `${DENIED} A call named \`mcp_opencode_host.<tool>\` is refused as an unsupported top-level tool; ` +
+    `OpenCode's tools run only inside \`run_typescript\`, as ${example}. ` +
+    `\`search_tool_functions\` is not needed; the bridged tools are ${tools}. ` +
+    `A program has 60 s, and a call after that is not made: give a shell or subagent call that may ` +
+    `run long a program of its own. ` +
+    `Never sleep or poll; after starting background work, end the turn: the result arrives as a message.${tail}`
+  const NONE = `${DENIED} This request carried no OpenCode tools, so nothing is bridged for it.`
 
   test.each([
     [
@@ -1777,9 +1796,8 @@ describe("the opencode tool mode", () => {
       ["read", "shell"],
       undefined,
       NOTE(
-        NAMED("mcp_opencode_host.read, mcp_opencode_host.shell"),
-        "`mcp_opencode_host.shell` for `bash`, `git_bash` or `powershell`, " +
-          "`mcp_opencode_host.read` for `read_file`",
+        "`tools.mcp_opencode_host.read` for `read_file`, `tools.mcp_opencode_host.shell` for `bash`, `git_bash` or " +
+          "`powershell`",
         "",
       ),
     ],
@@ -1789,18 +1807,25 @@ describe("the opencode tool mode", () => {
       undefined,
       // `shell` is not advertised, so Vibe's three command tools are not mapped to a tool this
       // session lacks.
-      NOTE(NAMED("mcp_opencode_host.read"), "`mcp_opencode_host.read` for `read_file`", ""),
+      NOTE("`tools.mcp_opencode_host.read` for `read_file`", ""),
     ],
-    ["nothing carried", [], undefined, NOTE(NONE, "", "")],
+    [
+      "shell only",
+      ["shell"],
+      undefined,
+      // No `read` in the set, so the example is the generic form: a literal call on a tool this
+      // session does not have is a call the model cannot make.
+      NOTE("`tools.mcp_opencode_host.shell` for `bash`, `git_bash` or `powershell`", "", GENERIC),
+    ],
+    ["nothing carried", [], undefined, NONE],
     [
       "the bundled skill registered",
       ["read"],
       "vibe-agent-host-tools",
       NOTE(
-        NAMED("mcp_opencode_host.read"),
-        "`mcp_opencode_host.read` for `read_file`",
-        " Load a listed skill with mcp_opencode_host.skill; read vibe-agent-host-tools before delegating, asking, " +
-          "or tracking todos.",
+        "`tools.mcp_opencode_host.read` for `read_file`",
+        " Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: 'vibe-agent-host-tools' })` in " +
+          "`run_typescript`; read vibe-agent-host-tools before delegating, asking, or tracking todos.",
       ),
     ],
   ])("the seed's note names what is advertised: %s", async (_what, names, skill, note) => {
@@ -1839,15 +1864,15 @@ ${SYSTEM}`)])
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     await h.drive({ prompt: systemPrompt(CATALOGUE, "hello"), tools: [tool("skill")] })
-    const note = NOTE(NAMED("mcp_opencode_host.skill"), "`mcp_opencode_host.skill` for `skill`", "")
+    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
     const rewritten = [
       "Skills provide specialized instructions and workflows for specific tasks.",
-      "Use the mcp_opencode_host.skill tool to load a skill when a task matches its description.",
+      "Use the `tools.mcp_opencode_host.skill({ id })` call to load a skill when a task matches its description.",
       "The user may also invoke a skill directly. When that happens, its instructions appear in the " +
-        "conversation as a <skill_content> block, the same shape the mcp_opencode_host.skill tool returns. A skill " +
-        "that is already present this way does not need to be invoked again.",
+        "conversation as a <skill_content> block, the same shape the `tools.mcp_opencode_host.skill({ id })` call " +
+        "returns. A skill that is already present this way does not need to be invoked again.",
       "<available_skills>",
-      "Load every listed skill with `mcp_opencode_host.skill`.",
+      "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
       "  <skill>",
       "    <id>vibe-agent-host-tools</id>",
       "    <name>vibe-agent-host-tools</name>",
@@ -1864,8 +1889,82 @@ ${SYSTEM}`)])
     const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
     await h.ready()
     await h.drive({ prompt: systemPrompt(prose, "hello"), tools: [tool("skill")] })
-    const note = NOTE(NAMED("mcp_opencode_host.skill"), "`mcp_opencode_host.skill` for `skill`", "")
+    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
     expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${note}\n${prose}`)])
+    await h.dispose()
+  })
+
+  /**
+   * The loader line follows the catalogue's element, not the sentences around it: a host that
+   * rewords the prose still gets the catalogue pointed at the loader this session can call.
+   * The ids are the host's, a 2.6.0 MCP server's `<server>:<skill>` among them, and the
+   * rewrite re-emits them untouched.
+   */
+  test.each([
+    [
+      "reworded prose",
+      [
+        "Skills give you specialized instructions and workflows for particular tasks.",
+        "Load one with the loader when a task matches its description.",
+        "<available_skills>",
+        "  <skill>",
+        "    <id>vibe-agent-host-tools</id>",
+        "    <name>vibe-agent-host-tools</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+      [
+        "Skills give you specialized instructions and workflows for particular tasks.",
+        "Load one with the loader when a task matches its description.",
+        "<available_skills>",
+        "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
+        "  <skill>",
+        "    <id>vibe-agent-host-tools</id>",
+        "    <name>vibe-agent-host-tools</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+    ],
+    [
+      "a 2.6.0 catalogue whose ids name their MCP server",
+      [
+        "Skills provide specialized instructions and workflows for specific tasks.",
+        "Use the skill tool to load a skill when a task matches its description.",
+        "<available_skills>",
+        "  <skill>",
+        "    <id>shadcn:add-component</id>",
+        "    <name>add-component</name>",
+        "    <description>Add a shadcn component.</description>",
+        "  </skill>",
+        "  <skill>",
+        "    <id>my%2Fserver:lint</id>",
+        "    <name>lint</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+      [
+        "Skills provide specialized instructions and workflows for specific tasks.",
+        "Use the `tools.mcp_opencode_host.skill({ id })` call to load a skill when a task matches its description.",
+        "<available_skills>",
+        "Load a listed skill by awaiting `tools.mcp_opencode_host.skill({ id: '<skill id>' })` in `run_typescript`.",
+        "  <skill>",
+        "    <id>shadcn:add-component</id>",
+        "    <name>add-component</name>",
+        "    <description>Add a shadcn component.</description>",
+        "  </skill>",
+        "  <skill>",
+        "    <id>my%2Fserver:lint</id>",
+        "    <name>lint</name>",
+        "  </skill>",
+        "</available_skills>",
+      ],
+    ],
+  ])("the seed points the catalogue at the bridged loader by its structure: %s", async (_what, block, rewritten) => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await h.ready()
+    await h.drive({ prompt: systemPrompt(block.join("\n"), "hello"), tools: [tool("skill")] })
+    const note = NOTE("`tools.mcp_opencode_host.skill` for `skill`", "", GENERIC)
+    expect(h.prompts()).toEqual([seed(`${IDENTITY}\n${note}\n${rewritten.join("\n")}`)])
     await h.dispose()
   })
 

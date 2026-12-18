@@ -32,6 +32,15 @@ check(
   `exports["."] must be a TypeScript source under ./src/, found ${JSON.stringify(entry)}.`,
 );
 
+// The GUI entry is a Psychoscript plugin folder, and its manifest carries a version of its own:
+// nothing else reads it, so a release that bumped only package.json would ship two answers.
+const guiManifest = await readFile(path.join(root, "src/gui-experimental/plugin.toml"), "utf8");
+const guiVersion = guiManifest.match(/^version = "([^"]+)"$/mu)?.[1];
+check(
+  guiVersion === manifest.version,
+  `src/gui-experimental/plugin.toml must carry the package version ${manifest.version}, found ${JSON.stringify(guiVersion)}.`,
+);
+
 const required = ["@agentclientprotocol/sdk", "@opencode/plugin", "effect"];
 for (const dependency of required) {
   check(

@@ -391,6 +391,13 @@ interface Step {
   readonly stop?: string
 }
 
+/** One config write a script refuses, after `after` matching writes have been let through. */
+interface Refusal {
+  readonly configId: string
+  readonly value: string
+  readonly after?: number
+}
+
 interface Script {
   /**
    * `entryLevels` is what the model's catalogue entry carries when it differs from the
@@ -404,6 +411,12 @@ interface Script {
     readonly entryLevels?: readonly unknown[]
   }>
   readonly initialModels?: readonly string[]
+  /**
+   * The model the session opens on, when it is not the first one the script lists: Vibe
+   * reports the shared user configuration's pick as the `model` option's `currentValue`,
+   * and the list it advertises is never a promise that this pick comes first.
+   */
+  readonly activeModel?: string
   readonly identity?: Record<string, unknown>
   readonly account?: Record<string, unknown>
   readonly accountByModel?: Readonly<Record<string, Record<string, unknown>>>
@@ -545,6 +558,13 @@ interface Script {
   }
   /** Answer a mode write with an error, as a runtime that refuses it does. */
   readonly rejectMode?: boolean
+  /**
+   * Refuse a config write of this id and value, as a runtime that cannot take the value
+   * does. `after` lets that many matching writes through first, so a test can accept the
+   * catalogue-loading write and refuse only the one that follows it. A list refuses every
+   * write it names, so a switch and the restore that follows it can both be refused.
+   */
+  readonly refuseConfig?: Refusal | readonly Refusal[]
   /** Log a mode write but keep the old value, so the effective value disagrees. */
   readonly stickyMode?: boolean
   /** A mode write selects this model, as a profile switch on the mode does. */
@@ -616,8 +636,8 @@ writeFileSync(join(stateDir, "child-env.json"), JSON.stringify(env), "utf8")
 const models = script.models?.length
   ? [...script.models]
   : [{ id: "test-model", name: "Test Model", thinking: ["low", "high"] }]
-let currentModel = models[0]!.id
-let currentThinking = models[0]!.thinking?.[0]
+let currentModel = script.activeModel ?? models[0]!.id
+let currentThinking = models.find((model) => model.id === currentModel)?.thinking?.[0]
 let currentMode = "accept-edits"
 let catalogLoaded = false
 let cancelled = false
@@ -641,6 +661,15 @@ let stale: { readonly refusals: number | "always"; left: number; armed: boolean;
 /** Sessions that wrote their own model or level, as Vibe scopes them per session. */
 const wroteModel = new Set<string>()
 const wroteThinking = new Set<string>()
+/** How many times one `refuseConfig` write (`id=value`) has arrived. */
+const refusals = new Map<string, number>()
+
+/** The refusals a script names, as a list: one write, or several. */
+function refusalList(named: Refusal | readonly Refusal[] | undefined): readonly Refusal[] {
+  if (named === undefined) return []
+  return "configId" in named ? [named] : named
+}
+
 /** How many `session/load` wrappers this child has opened per session id. */
 const loads = new Map<string, number>()
 
@@ -1329,7 +1358,7 @@ async function handle(line: string): Promise<void> {
       turnActive = false
       const sessionId = nextSessionId()
       loads.set(sessionId, 1)
-      log({ ev: "recv", method, cwd: params.cwd, mcpServers: params.mcpServers, sessionId })
+      log({ ev: "recv", method, cwd: params.cwd, mcpServers: params.mcpServers, sessionId, model: currentModel })
       // Vibe spawns every declared MCP server when the session opens.
       mcpSpawnAll(params.mcpServers)
       // A new session starts on Vibe's own default mode, not on this provider's.
@@ -1474,6 +1503,18 @@ async function handle(line: string): Promise<void> {
       const value = String(params.value)
       const sessionId = String(params.sessionId)
       log({ ev: "config", configId, value })
+      const refuse = refusalList(script.refuseConfig).find(
+        (entry) => entry.configId === configId && entry.value === value,
+      )
+      if (refuse !== undefined) {
+        const key = `${configId}=${value}`
+        const seen = (refusals.get(key) ?? 0) + 1
+        refusals.set(key, seen)
+        if (seen > (refuse.after ?? 0)) {
+          send({ id, error: { code: -32602, message: `${configId} refuses ${value}` } })
+          return
+        }
+      }
       if (configId === "model") {
         catalogLoaded = true
         currentModel = value

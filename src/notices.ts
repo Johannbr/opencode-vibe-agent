@@ -22,8 +22,9 @@ export type NoticeLevel = "info" | "warning" | "error"
  * One notice: what it says, how loud it is, and which notice it is.
  *
  * `id` is a digest of the level and the message, so the same sentence raised in two windows
- * carries one id. The desktop app shows a system notification at most once per id across its
- * windows, which is what keeps one problem from arriving twice.
+ * carries one id, and it is the key a repeat is dropped by. The desktop app shows a system
+ * notification at most once per id across its windows, which is what keeps one problem from
+ * arriving twice.
  */
 export type Notice = {
   readonly id: string
@@ -98,16 +99,6 @@ export function remember(seen: Set<string>, key: string): boolean {
   return true
 }
 
-/**
- * The key a repeat is recognised by: the level and the message, never the message alone.
- *
- * The level is part of it, because the same sentence promoted from a warning to an error is a
- * new notice. A separator keeps `warning` + ` a` from colliding with `warning a`.
- */
-export function noticeKey(level: NoticeLevel, message: string): string {
-  return `${level}\u0000${message}`
-}
-
 /** FNV-1a, 32 bits. Enough to name a notice among the handful a session raises. */
 function digest(text: string): string {
   let hash = 0x811c9dc5
@@ -118,7 +109,10 @@ function digest(text: string): string {
   return hash.toString(16).padStart(8, "0")
 }
 
-/** The id of one notice, from what it says. Two processes agree on it by construction. */
+/**
+ * The id of one notice, from what it says. Two processes agree on it by construction, and it
+ * is what a repeat is recognised by: one notice, one identity, one line (§3.10, §3.11).
+ */
 export function noticeId(level: NoticeLevel, message: string): string {
   return `${level}-${digest(message)}`
 }
@@ -129,7 +123,7 @@ export function notice(level: NoticeLevel, message: string, at: number = Date.no
 }
 
 /**
- * The notices one activation accepted, oldest first, each level and message once.
+ * The notices one activation accepted, oldest first, each id once.
  *
  * A repeat is dropped because a failure that recurs must leave one line per reason: discovery
  * fails once per activation and again on every refresh, and a session that kept re-raising the
@@ -144,7 +138,7 @@ export class NoticeLog {
 
   /** Whether this notice was news; a repeat is not kept and not replayed. */
   append(entry: Notice): boolean {
-    if (!remember(this.#seen, noticeKey(entry.level, entry.message))) return false
+    if (!remember(this.#seen, entry.id)) return false
     this.#notices.push(entry)
     if (this.#notices.length > NOTICE_LOG_LIMIT) this.#notices.shift()
     return true

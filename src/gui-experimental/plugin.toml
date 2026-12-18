@@ -1,0 +1,23 @@
+# The desktop app's entrypoint (ARCHITECTURE §3.10, §3.11).
+#
+# OpenCode 2.6.0 reads `exports["./gui-experimental"]` in package.json and accepts either a
+# prebuilt CommonJS bundle or a Psychoscript plugin folder identified by this file
+# (`@opencode/plugin/dist/host.js`, `classifyGui`: a basename of `plugin.toml` is `psychoscript`).
+# The window half is `init.js` beside it: plain JavaScript, because the host evaluates what ships.
+
+id = "opencode-vibe-agent"
+name = "Vibe Agent"
+# The manifest requires a version of its own; `bun run verify:release-version` holds it to
+# package.json's.
+version = "0.5.1"
+contract = "1.21"
+description = "Shows the plugin's warnings and errors where the desktop app can interrupt: a toast in the window, an OS notification when it is not in front."
+entry = "init.js"
+# `server-write` is what contract 1.21 requires for `Server.RpcAsync`, the log replay; `"servers"`
+# covers only `ctx.AddServerSource` and `Servers.Connect`, which the entry never calls, and the
+# other services it uses (`Server.OnEvent`, `Servers.Current`/`Changed`, Toast, Notifications) need
+# no capability. Contract 1.22 adds narrower `"server-rpc"`, implied by `server-write`: adopt it
+# when OpenCode ships it.
+capabilities = ["server-write"]
+authors = ["the opencode-vibe-agent authors"]
+license = "MIT"

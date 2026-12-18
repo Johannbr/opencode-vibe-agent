@@ -43,7 +43,9 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
 
 ### 3.1 Process and session
 - One `vibe-acp` child per OpenCode session, spawned lazily, kept alive across turns, inside a Windows Job Object
-  (kill-on-close) or a POSIX process group assigned before the first ACP byte.
+  (kill-on-close) or a POSIX process group assigned before the first ACP byte. A spawn that cannot start is a soft
+  failure (§2.4) a caller can await, never an uncaught exception: it names the directory and the reason, and a
+  pre-started spare is never started for a directory that does not exist.
 
   The runtime itself is resolved once per activation: the `binary` option, `VIBE_ACP_PATH`, the absolute entries of
   `PATH`, then the `uv` tool directory: uv's executable directory (`UV_TOOL_BIN_DIR` when set, else `XDG_BIN_HOME`,
@@ -454,9 +456,12 @@ smaller: it renders the whole visible history.
 Only what the prompt carried is recorded. A catch-up records the assistant ids it rendered; a seed records the ids of
 the answers that sit in the prompt it sent — before its last user message and, when a host stamps the stored ids onto
 the provider prompt, only those it still lists. The provider prompt type carries no id, so that filter is a host
-courtesy rather than a contract, and the rule above holds without it. Recording is gated on Vibe taking the prompt: a
-refused prompt, a fence or a crash records neither `seen` nor `foreign`, so the next turn renders and sends the same
-delta rather than skipping history. Both are counts and ids, never the text those messages carried (§3.1, README).
+courtesy rather than a contract, and the rule above holds without it. A lag — the host has not stored the message
+being sent — takes the history's user messages as proven in the prompt, in order, and the answers between and after
+them as rendered too, which a host that stamps no message ids cannot check further. Recording is gated on Vibe taking
+the prompt: a refused prompt, a fence or a crash records neither `seen` nor `foreign`, so the next turn renders and
+sends the same delta rather than skipping history. Both are counts and ids, never the text those messages carried
+(§3.1, README).
 
 A delta cannot precede a command: Vibe runs one only when the prompt opens with it (§3.2), so a command request is
 answered alone. A command adds no message to Vibe's history, so the delta is still undelivered there; a later request,
@@ -618,45 +623,79 @@ of that sum.
 Discovered from the installed runtime through a throwaway session with a short TTL cache; never hard-coded; no prompt.
 Each model's context window is read from Vibe's own catalogue, `<vibe home>/model_catalog_cache.json`
 (`max_context_length`), because ACP publishes none and `usage_update.size` is the compaction budget (§3.6). An exact id
-wins; a unique alias is accepted; an id claimed by several entries with different windows counts as unknown. Every
-failure — no file, unreadable, malformed, unusable size — leaves OpenCode's own default rather than a guess, and nothing
-is inferred. Vibe publishes no output cap, so that figure comes from OpenCode's own models.dev catalogue: the provider
+wins; a unique alias is accepted; an id claimed by several entries with different windows counts as unknown. Every failure
+— no file, unreadable, malformed, unusable size — leaves OpenCode's own default rather than a guess, and nothing is
+inferred. Vibe publishes no output cap, so that figure comes from OpenCode's own models.dev catalogue: the provider
 transform reads the `mistral` record the models.dev plugin has already loaded and publishes its `limit.output`, matched
-first by the model's exact id and then through the aliases Vibe's catalogue lists for it, on the same claim rules and
-with the same refusal to guess. A model models.dev does not publish, a cap that is not a positive integer and aliases
-that disagree all leave OpenCode's default 32 000 standing, which is metadata for the host and never a capability claim
+first by the model's exact id and then through the aliases Vibe's catalogue lists for it, on the same claim rules and with
+the same refusal to guess. A model models.dev does not publish, a cap that is not a positive integer and aliases that
+disagree all leave OpenCode's default 32 000 standing, which is metadata for the host and never a capability claim
 (`zai-glm-5-3-flash-vibe-free` takes the 131 072 its metered alias states). No cost is published beside it: a rate read
 there prices a turn from one internal call while a Vibe turn makes many (§3.6). Advertised thinking levels are exactly the
 ones Vibe reports, with `Default` meaning no variant. A model's levels are read from its own catalogue entry: in Vibe
 3.2.0 the `model` option's values each carry `_meta.thinking_levels`, so a client can show a model's levels before
 switching to it (`vibe/acp/utils.py:190-208`). A discovery therefore writes the model option once, to load the remote
-catalogue. A runtime that names no levels on the entry is still made current and its selector read back: no write for
-the model the session is already on, and one round trip for each other model that advertises none. `CATALOG_VERSION` is bumped whenever the shape changes, so a cache
-written without limits is discarded instead of served. The refresh publishes no provider when it fails, and its own catch
-is silent, so each way it can end without a published catalogue reports itself in exactly one line. A failure reports
-`discovery.failed` with the failure and its cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot
-read — a null-prototype rejection and a throwing `cause` getter included, and an empty or whitespace-only reason counted
-as unreadable, because a line that names nothing is as invisible as no line. A discovery that returns no model reports
-`catalog.empty` and leaves the list the cache already held, and a catalogue that cannot be persisted, or a provider that
-cannot be reloaded after a successful discovery, reports `catalog.failed`. Activation reports neither: there the condition
-is "no cache yet", which every fresh start has for a second before the models arrive. A refresh aborted by teardown
-reports nothing. A scratch directory that cannot be removed is reported as `discovery.cleanup` and costs no
-catalogue: on Windows a background child that inherited the directory as its cwd makes the removal throw `EBUSY`, and the
-directory is left in place either way, so withholding the catalogue would only turn a hygiene failure into no provider.
-Every discovery scratch directory lives under one parent, `<os temp>/opencode-vibe-agent/`, which is used only when it is
-provably this plugin's own: created 0700, a plain directory rather than a link, and on POSIX owned by this user with no
-group or other write bits. An activation sweeps that parent's `discovery-*` entries older than 30 minutes, one removal
-attempt each, best effort, never a reason to withhold a catalogue, and reported as one note in the same line. 0.1.1's own
-`vibe-agent-discovery-*` directories are the second site and live in the temp root rather than under the parent, so they
-are swept first and whatever the parent's verdict is: a host that crashed mid-refresh left one beside a parent this
-version may refuse. Both sites are one implementation and draw on one budget of 200 removals per activation — the legacy
-entries first — because an activation that finds a pile in the shared temp directory must not stall the host's loop and
-then start on the parent's; a directory that is a link is skipped, and on POSIX so is one another account owns. A parent
-that is a link, a file or another user's is neither swept nor entered, and discovery falls back to the plain
-`vibe-agent-discovery-*` directory 0.1.1 created, so an unusable parent never costs a provider. A host that exited
-mid-refresh therefore costs one empty directory, and only until the next refresh. Removing that directory retries,
-because Bun's `fs.rmSync` ignores `maxRetries` and `retryDelay` (`src/temp.ts`), and the wait between attempts is a
-timer, so the host's event loop keeps running while a child lets go. The timers are unref'd, so a retry never holds the process open, and the backoff is
+catalogue, and the value it writes is the model the session is already on: Vibe persists every model a write names
+(`vibe/acp/agent.py:1594-1602`), so naming any other one would change the user's own configuration. A runtime that
+advertises no current value for that option leaves nothing to repeat, and the first advertised value loads the catalogue
+then, because withholding it would cost the provider: that is the one write discovery cannot make a no-op. A runtime that
+names no levels on the entry is still made current and its selector read back: no switch for the model the session is
+already on, and one round trip for each other model that advertises none, then one more that returns the session to the
+model it opened with. That restore is armed before the switch is sent, because Vibe writes before it answers, so a reply
+that never arrives leaves no model switched behind — unless the host stops discovery first, which closes this connection
+and has the restore rejected at once, and a host abort must not wait. A restore the runtime refuses costs that round trip
+and one `discovery.restore` line, never the catalogue; when discovery itself failed, or the teardown did, the sentence
+rides the `discovery.failed` line ahead of the reason, which is the discovery's failure or the tree not being proven gone.
+`CATALOG_VERSION` is bumped whenever the shape changes, so a cache written without limits is discarded instead of served.
+`CATALOG_TTL_MS` bounds the running process as much as activation: the activation's own scope re-discovers every six hours
+from activation, through the same path, and every trigger reaches one flight at a time — activation, that tick,
+`/vibe-refresh-models`, and the session failure event (`session.step.failed` or `session.execution.failed`) OpenCode
+reports with `Model unavailable: vibe-agent/<id>` when a request names a model this provider does not hold. The tick's
+first sleep is a full interval from activation rather than from the row's `fetched`, so a row a fresh cache served can be
+up to twice the TTL old before the tick replaces it. Only a client that submits over the server API produces that event:
+the shape is verified live on 2.4.2 and 2.6.0 through `serve`, while the 2.6.0 TUI refuses an unknown model before sending
+— it shows its own `Model unavailable` toast, sends no request and raises no session error — and
+`opencode run -m vibe-agent/<unknown>` fails with no event at all, so for either of those the refresh is
+`/vibe-refresh-models` or the background tick. A trigger that arrives while a discovery runs joins it, so two never boot
+two runtimes; the wait is discovery's own, and teardown closes the child the flight started, and a flight that is
+interrupted re-checks the abort before it writes the cache or reloads the provider. The command answers with the ids
+that arrived or left, measured against the list the provider is serving, or `no change`, through §3.11's sender, on the
+surfaces that can show a notice and in the log a surface replays — never as a line of this plugin's own log: a run that
+failed reports the line the refresh already wrote, and one that moved nothing writes nothing at all, so one failure
+stays one line however many runs report it. Every run still answers, because the answer belongs to the run and not to
+the sentence. The failing request itself is never retried — the refresh is what makes the resend work. A reload is the
+transform run again, and the transform publishes the catalogue this activation holds when it runs, so the flight hands
+it the discovered list *before* the reload that publishes it: assigned afterwards, a cold start serves the empty list it
+started on and a refresh serves the one it replaced, both with no line saying so. A publish that fails before the row is
+written puts the list that was actually there back, so the next flight measures the same change rather than finding
+nothing to do; a reload that fails after the write keeps the discovered list, because that is what the stored row names
+and what the next activation reads, and the next refresh retries that reload, because no later discovery measures a
+change to publish. The refresh publishes no provider when it fails, and nothing above it looks at the cause, so each way
+it can end without a published catalogue reports itself in exactly one line — the flight's own; a command reporting that
+failure answers on the surfaces and writes none (§3.11). A failure reports `discovery.failed` with the failure and its
+cleanup cause, or a bounded `sanitize(cause, 400)` for a shape it cannot read — a null-prototype rejection and a
+throwing `cause` getter included, and an empty or whitespace-only reason counted as unreadable, because a line that
+names nothing is as invisible as no line. A discovery that returns no model reports `catalog.empty` and leaves the list
+the cache already held, and a catalogue that cannot be persisted, or a provider that cannot be reloaded after a
+successful discovery, reports `catalog.failed`. Activation reports neither: there the condition is "no cache yet", which
+every fresh start has for a second before the models arrive. A refresh aborted by teardown reports nothing. A scratch
+directory that cannot be removed is reported as `discovery.cleanup` and costs no catalogue: on Windows a background
+child that inherited the directory as its cwd makes the removal throw `EBUSY`, and the directory is left in place either
+way, so withholding the catalogue would only turn a hygiene failure into no provider. Every discovery scratch directory
+lives under one parent, `<os temp>/opencode-vibe-agent/`, which is used only when it is provably this plugin's own:
+created 0700, a plain directory rather than a link, and on POSIX owned by this user with no group or other write bits.
+An activation sweeps that parent's `discovery-*` entries older than 30 minutes, one removal attempt each, best effort,
+never a reason to withhold a catalogue, and reported as one note in the same line. 0.1.1's own `vibe-agent-discovery-*`
+directories are the second site and live in the temp root rather than under the parent, so they are swept first and
+whatever the parent's verdict is: a host that crashed mid-refresh left one beside a parent this version may refuse. Both
+sites are one implementation and draw on one budget of 200 removals per activation — the legacy entries first — because
+an activation that finds a pile in the shared temp directory must not stall the host's loop and then start on the
+parent's; a directory that is a link is skipped, and on POSIX so is one another account owns. A parent that is a link, a
+file or another user's is neither swept nor entered, and discovery falls back to the plain `vibe-agent-discovery-*`
+directory 0.1.1 created, so an unusable parent never costs a provider. A host that exited mid-refresh therefore costs
+one empty directory, and only until the next refresh. Removing that directory retries, because Bun's `fs.rmSync` ignores
+`maxRetries` and `retryDelay` (`src/temp.ts`), and the wait between attempts is a timer, so the host's event loop keeps
+running while a child lets go. The timers are unref'd, so a retry never holds the process open, and the backoff is
 bounded at 750 ms across five attempts. Discovery awaits the removal before it reports, so a catalogue is never handed
 out beside a teardown still in flight.
 
@@ -759,21 +798,27 @@ can reach the server. That is the channel, and the plugin registers exactly two 
   activation is not blind to what came before it.
 
 Both surfaces read those two and nothing else. The TUI is one; the desktop app is the other, and its entry is not a
-module the app imports. It is a prebuilt CommonJS `./gui-experimental` bundle the app evaluates as text once per window
-(`@opencode/plugin/dist/host.js`, `Host.resolve`, which accepts only a `.cjs`/`.js` file), which is why
-`src/gui-experimental.cjs` is hand-written JavaScript that inlines the contract instead of importing it. A focused window
-shows a toast (`ctx.toast.show({ title, description, variant })`, where a `warning` takes the neutral `default` tone
-because `error` is for something that failed); an unfocused one sends a system notification
-(`ctx.attention.notify({ id, title, message, variant })`), which the app shows once per id across its windows — and the
-id is a digest of the notice, so two windows replaying one log notify once rather than twice.
+module the app imports. `exports["./gui-experimental"]` names a Psychoscript plugin folder: `plugin.toml` in
+`src/gui-experimental/`, beside the `init.js` window half the manifest hands over. `@opencode/plugin` resolves that
+subpath and classifies a target whose basename is `plugin.toml` as `psychoscript` (`dist/host.js`, `Host.resolve`, 2.6.0),
+then evaluates `init.js` once per window with the plugin API in scope under contract 1.21. It is hand-written JavaScript
+with no build step, requiring nothing but that API, and it inlines the contract's ids and shapes instead of importing
+them. OpenCode 2.4.2 and 2.5.x read only the CommonJS bundle form, so a desktop app on either loads no notices from this
+package; the TUI takes its own path and is unaffected. A toast is `Toast.Show({ title, description, variant, duration })`,
+where a `warning` takes the neutral `default` tone because `error` is for something that failed. The notification is
+`Notifications.Notify({ id, title, body, variant })`, which the host shows while that window is not in front and
+deduplicates by id across its windows; the id is a digest of the notice, so two windows replaying one log notify once
+rather than twice. Nothing here reads a focus boolean, because 1.21 publishes none for a window: `Editor.Focused` is a
+text field's, `Layout.RegionFocused` the side region's, and `App.VisibilityChanged` hide and minimize. What asking both
+surfaces costs is a toast that stays up unseen in a window out of front, which is the case the notification covers.
 
-The client that carries the stream is read from `ctx` at every use, never captured: the host hands a window a new one
-after its server restarts (`@opencode/plugin/dist/gui/core.d.ts`, `BaseContext.client` — "read it where you call it"),
-and a subscription belongs to the client it was made on. A bundle with no owner of its own cannot follow `ctx.servers`,
-which is the reactive reading a TUI plugin would use, so the change is noticed wherever the window already touches the
-stream: at setup, on the last frame the old client delivers, and once a replay resolves. The new client is subscribed and
-asked for its log, and the ids this window has already shown survive the move, so the replay that covers the gap does not
-show one problem twice.
+The server that carries the stream is read from `ctx` at every use, never captured: `Server` reaches the server of the
+session or draft the window shows, so a tab switched to another server's session reads a different one
+(`AppServices.Server`). The stream follows that move and the log does not, so `Servers.Changed` is what announces it:
+`Servers.Current()` answers the key, a key this window has already asked for is not asked again, and the ids it has
+already shown survive the move, so the replay that covers the gap shows one problem once. An answer that is not a whole
+log — a rejection, or the `404` a server whose half has not registered `pending` yet answers — costs the replay, not the
+stream: the key is forgotten, and the next notice or change asks again.
 
 One notice, one wording. The resolution failure is the case that forced the rule: activation raises it, and so does the
 TUI when it cannot reach activation, and two sentences for one missing runtime read as two problems. `runtimePlaceholder`
@@ -802,17 +847,23 @@ be logged without it. A notice whose surfaced sentence is prose carries its code
 the toast says what a user has to do and the log still says what to grep for.
 
 `info` is the line and the sink: nothing is wrong, so nothing interrupts a session. A repeat of the same level and
-message is dropped, and the level is part of the key, because the same sentence promoted from a warning to an error is a
-new notice. What answers "already seen" is one key set bounded at 256 entries, oldest first (`src/notices.ts`), because an
-activation lives as long as OpenCode's process does and a turn that re-renders would otherwise grow it for days; a key is
-only forgotten once the plugin has said more than a session could be told. The notifier never throws: a surface that went away mid-notice, or an emit whose registration was torn down,
-costs the line nothing (§2.4).
+message is dropped, and the level is part of the notice's identity, because the same sentence promoted from a warning to
+an error is a new notice. What answers "already seen" is one key set of notice ids, bounded at 256 entries, oldest first
+(`src/notices.ts`), because an activation lives as long as OpenCode's process does and a turn that re-renders would
+otherwise grow it for days; a key is only forgotten once the plugin has said more than a session could be told. A
+command's answer is not a repeat of anything: it belongs to the run that asked for it, so it is raised with an id of its
+own — its digest, the instant it was raised and a count — and reports every time (§3.7). The instant is what keeps it
+news after a reload: the count belongs to the activation, while the TUI's and the desktop app's shown-set does not. The notifier never throws: a surface that went away mid-notice, or an emit whose
+registration was torn down, costs the line nothing (§2.4).
 
 The surfaced set is the two levels, at the durations OpenCode's own toasts use: an `error` for 20 s, a `warning` for 8 s.
 What is surfaced is everything the plugin raises — the settings file's ignored entries (§3.12), an option it cannot
 honour, a runtime that is missing or too old, a discovery that failed or found nothing, a catalogue that could not be
-written, the containment opt-in (§3.5), a bridge or skill that could not be registered (§4.6), and a credential refusal
-a session raises (§5). A surface that cannot be reached — an older host, a registration the rpc domain refused — costs
+written, the containment opt-in (§3.5), a bridge or skill that could not be registered (§4.6), a credential refusal
+a session raises (§5), and the answer to a catalogue refresh a user asked for (§3.7) — a result, raised at the warning
+level because `info` is the line and the sink and a command's answer has to reach the user who ran it. That answer is the
+one notice that is only surfaced: it carries no line, because the failure it reports was written when it happened (§3.7). A surface that
+cannot be reached — an older host, a registration the rpc domain refused — costs
 the toast and not the line, and says so once as `notices.unavailable`.
 
 Where the lines land is this plugin's own business, because the host does not record them: OpenCode spawns the server
@@ -986,7 +1037,8 @@ the user names is passed as written and called at once, with `tools.opencode.mod
 that refusal earns. That last route is the only way in: OpenCode publishes `models` as a CodeMode tool (`options: {
 namespace: "opencode", codemode: true }`, `tool/plugin/opencode.ts:234-238`), so it never travels as a tool of its own,
 and a guessed id earns the host's own `Model "<provider>/<id>" is not available.` (`tool/plugin/subagent.ts:88`).
-`"opencode"` mode names that call `mcp_opencode_host.execute`, the only `execute` the session has.
+`"opencode"` mode names that call as `tools.mcp_opencode_host.execute(...)` inside a `run_typescript` program, the only
+`execute` the session has.
 Every session's first prompt opens its `<opencode-system>` block with the plugin's own note, bridge on or off, and the
 note opens with where the model runs: Mistral Vibe inside OpenCode, where the user reads the replies and answers the
 approval asks, and where titles, compaction and slash commands are OpenCode's. Vibe's terminal shortcuts do not apply
@@ -1004,14 +1056,32 @@ With the bridge on, the note then says that the tools and skills the block names
 model first reads a skill id, so a note that arrives only in a tool description arrives after the model has already
 decided the skill does not exist. What the note can say follows the mode (`bridgeNote`). `"vibe"` mode's note names the
 bridge by its prefix and says to read a bridged tool's description before its first call, since a tool Vibe also has
-natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried by its exact
-`mcp_opencode_host.<tool>` name — or says that request carried none — states that Vibe's own tools do not exist in the
-session and a call to one is denied, and maps each Vibe builtin the request offers a replacement for to that bridged
-tool, so a model that would reach for `bash`, `git_bash` or `read_file` reads the name it can call instead. It adds the
-one thing a model cannot guess:
-a background result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
+natively says there when to prefer it. `"opencode"` mode's note names every bridged tool the request carried as
+`tools.mcp_opencode_host.<tool>` — or says that request carried none — names the five builtins a call to which is
+denied, and says what the model's own list cannot tell it: a call named `mcp_opencode_host.<tool>` is refused as an
+unsupported top-level tool, so the call is made inside `run_typescript`, and the note carries one literal example of
+that envelope: the bridged `read` where the request carried it, and the generic
+`tools.mcp_opencode_host.<tool>({ ... })` otherwise, since a named call on a tool the session lacks is one the model
+cannot make. It says a program has 60 s, so a shell or subagent call that may run long gets a program of its own. It
+writes the Vibe builtin beside the bridged tool that replaces it, so a model that would reach for `bash`, `git_bash`
+or `read_file` reads the name it can call instead. Live, a note that named only the bridged tools was read as a
+description of a list the model did not have: the
+first call went to a Vibe builtin and came back `tool_denied`. A note that named them as top-level calls did worse: every
+call was refused by Vibe's own dispatcher with `unsupported top-level tool "mcp_opencode_host.<tool>"` (`error.code:
+"invalid_tool_call"`), in every fresh session on 3.2.3 and 3.2.4 (the 0.5.1 live runs, 2026-12-17), and the calls that
+ran were `run_typescript` programs awaiting the tool on `tools`. `search_tool_functions` does list them — a query that
+names the server returns every bridged tool of that session, twelve in that run
+— while a generic query like `read file` puts Vibe's own denied `file_system.read_file` first and interleaves the rest
+(`mcp_opencode_host.read`, `file_system.edit`, `file_system.bash`, `mcp_opencode_host.edit`), which is why the note spends
+no step on a lookup: the names are already in it. The five builtins are what Vibe 3.2.x still lists to the model whatever
+the six `OPENCODE_TOOL_ENV` levers say (Q1, Q8,
+[mistral-vibe#1552](https://github.com/mistralai/mistral-vibe/issues/1552)), and the levers deny them per call; a
+release that renames or adds a builtin needs that list updated. It adds the one thing a model cannot guess: a background
+result arrives as a message, never inside the turn. The forwarded system block's `<available_skills>`
 catalogue, and any `skill` tool wording in it, names the bridged loader rather than the host's `skill` tool, which that
-child does not have; the seed and every re-send of the block name it the same way (§3.2). The rewrite matches OpenCode
+child does not have, and gives the call form for it — awaiting `tools.mcp_opencode_host.skill({ id })` in
+`run_typescript`, with the `<id>` the catalogue's entries carry — as the note does; the seed and every re-send of
+the block name it the same way (§3.2). The rewrite matches OpenCode
 2.5.1's exact `skill tool` wording, so a host that rewords it leaves those sentences naming a tool the child does not
 have. A model that calls Vibe's own `skill` makes a call Vibe refuses before it runs, and that refusal leaves one failed
 part. The detail stays in the
@@ -1035,8 +1105,8 @@ start and connect, and a failure they report stays in Vibe's output: the c1 live
 failed to connect" inside `"opencode"` mode. `VIBE_ENABLE_MCP` is deliberately never set
 to `false`: it marks every resolved MCP server disabled, this bridge included, and in this mode the bridge is the only
 route a tool has into the turn. What the mode cannot do is remove Vibe's tools from the session — they stay registered
-and are denied per call (Q1, Q8) — so every tool a turn runs is a bridged one, and a native call is a violation this
-section states below.
+and are denied per call (Q1, Q8) — so every tool a turn runs is a bridged one or one of the two meta tools, and a
+native call is a violation this section states below.
 
 Without a bridge that mode has no tools at all, so `Sessions.run` refuses the turn before a child is spawned
 (`bridgeRefusal`): the sentence names the cause — `the "hostTools" option turns the bridge off`, or no JavaScript
@@ -1131,7 +1201,15 @@ words it with. A park that has no result `BACKGROUND_AFTER_MS` (45 000 ms) after
 still running in OpenCode, and its real result arrives later as a wake. The number is measured, not chosen: Vibe abandons
 a bridged MCP call 60.08 s after it starts and fails it with `client interrupt`, the turn ending `cancelled`, while
 injection takes up to ~1.9 s — 45 s leaves a 15 s margin, and a 55 s wait leaves ~3 s and is too close
-(`docs/spikes/0.5.0-native-mode.md` Q5). The park is one state machine (`Park.state`):
+(`docs/spikes/0.5.0-native-mode.md` Q5). That margin covers one call. The program the call is awaited in has a budget
+of its own — `elapsed_budget_ms=60_000` (`harness/runtime/session/programs.py:5`), handed on as `max_elapsed_ms`
+(`harness/runtime/session/configuration.py:26`) — counted from the program's start and paused while an approval or hook
+waits: when it runs out, sleeps end early and the program stops before its next tool call, and `run_typescript`
+returns `ProgramBudgetExceeded` — Core ends the program rather than throwing, so no `catch` in it sees the stop
+(`harness/core/_native.pyd`). A call already running is not cut by it: a call made from a program is given the full
+budget again, counted from that call's start (`harness/runtime/capabilities/execution.py:133`), so the 45 s answer
+still reaches it, and the budget ends the program at its next call. The note therefore sends a shell or subagent call
+that may run long into a program of its own. The park is one state machine (`Park.state`):
 
 - `waiting` — the host call has not been emitted yet, because a native call this step announced has no terminal update,
   or because the turn is detached and no request has attached to it.
@@ -1173,11 +1251,14 @@ refusal the runtime judged, so the turn cannot continue: the part says what ran,
 error and a surface as a toast, and the turn is fenced. An ask that arrives before that terminal update is answered
 rejected inside the plugin, without a
 `ctx.permission.assert` and without reaching the user, and the turn stops the same way with `strayAsked`. The runtime tools are exempt by name: `OPENCODE_META_TOOLS` holds `search_tool_functions` and
-`run_typescript`, because a bridged tool is deferred behind them (Q3) and they have no OpenCode equivalent, while
-`self.sleep` and `self.wait` exist only inside such a program and are never announced as calls of their own. They render
-as Vibe's own calls, and a program's budget is Vibe's `max_elapsed_ms=60_000`
-([mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)). Nothing detects a native name before the
-call: `session/new` reports no tool list (Q9), so §6 records what that costs.
+`run_typescript`, because they have no OpenCode equivalent, so denying them would guard nothing; a bridged tool is
+reached from inside `run_typescript`, on `tools`, and not by a top-level call, which 3.2.3 and 3.2.4 refused in every
+fresh session of the 0.5.1 live runs (2026-12-17). The 0.5.0 spike's `q5-program` is not the counter-example it once
+read as: its prompt asked for `run_typescript`, and ACP announced only the call nested inside that program, under the
+inner tool's name (Q3). `self.sleep` and `self.wait` exist only inside such a program, and
+Vibe never announces one as a call of its own. They render as Vibe's own calls, and a program's budget is Vibe's
+`max_elapsed_ms=60_000` ([mistral-vibe#1692](https://github.com/mistralai/mistral-vibe/issues/1692)). Nothing detects a
+native name before the call: `session/new` reports no tool list (Q9), so §6 records what that costs.
 
 The bridge also ships its own map. `skills/vibe-agent-host-tools/SKILL.md` is registered on OpenCode's skill domain
 with `ctx.skill.transform` when the plugin activates and disposed with it, so `skill` serves it beside the user's own

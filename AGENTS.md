@@ -47,7 +47,7 @@ Vibe is installed and authenticated separately, and the plugin never downloads i
 uv tool install mistral-vibe     # or: uv tool upgrade mistral-vibe
 ```
 
-The 0.5.0 line requires `vibe-acp` 3.2.2 or newer. It resolves the binary from the plugin's `binary` option,
+The 0.5.x line requires `vibe-acp` 3.2.2 or newer. It resolves the binary from the plugin's `binary` option,
 `VIBE_ACP_PATH`, the absolute entries of `PATH`, or the `uv` tool directory, instead of T3 Code's managed copy.
 
 The test suite needs none of that: no Vibe, no account, no network, no model call.

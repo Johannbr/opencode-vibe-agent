@@ -196,7 +196,8 @@ describe("the steer a bridged tool carries", () => {
     expect(steer).toContain("Do not wait or poll for it: finish your remaining steps and end the turn.")
     // Not "wait tool": `await tools.opencode.models` carries that pair of words itself.
     expect(steer).not.toContain("including with your own wait tool")
-    expect(steer).toContain("inside `mcp_opencode_host.execute`")
+    // The retry is one bridged tool inside another: a top-level `mcp_opencode_host.execute` is refused.
+    expect(steer).toContain("inside `tools.mcp_opencode_host.execute(...)` from `run_typescript`")
     const vibe = toolSteer("subagent", "vibe")!
     expect(vibe).toContain("including with your own wait tool")
     expect(vibe).toContain("inside `execute`")

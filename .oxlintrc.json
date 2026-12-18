@@ -16,10 +16,10 @@
   ],
   "overrides": [
     {
-      // The desktop app evaluates this bundle as text, so it cannot import a parser: the Standard
-      // Schema validators it carries and the shape guard beside them are the boundary, and this
-      // rule cannot see through the `typeof` that does the parsing. Every other rule applies.
-      "files": ["src/*.cjs"],
+      // The desktop app evaluates this plugin folder's window half as it ships, so it cannot import
+      // a parser: the shape guard it carries is the boundary, and this rule cannot see through the
+      // `typeof` that does the parsing. Every other rule applies.
+      "files": ["src/gui-experimental/init.js"],
       "rules": { "anti-slop/no-runtime-typeof": "off" }
     }
   ],

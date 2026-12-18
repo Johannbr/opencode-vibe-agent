@@ -21,7 +21,6 @@ import {
   isSpend,
   notice,
   noticeId,
-  noticeKey,
   type Notice,
 } from "../src/notices.ts"
 
@@ -67,11 +66,11 @@ describe("one notice", () => {
     expect(noticeId("warning", "catalog.empty")).not.toBe(noticeId("error", "catalog.empty"))
   })
 
-  test("a level and a message cannot forge another notice's key", () => {
+  test("a message cannot forge another one's id", () => {
     // `warning` + " a" and `warning a` are one string under a plain concatenation, which is
-    // how a notice about one thing would silently dedupe against a notice about another.
-    expect(noticeKey("warning", "a")).toBe("warning\u0000a")
-    expect(noticeKey("warning", " a")).not.toBe(noticeKey("warning", "a"))
+    // how a notice about one thing would silently dedupe against a notice about another. The
+    // id digests the message alone, and the level is a fixed-width field in front of it.
+    expect(noticeId("warning", "a")).not.toBe(noticeId("warning", " a"))
   })
 })
 

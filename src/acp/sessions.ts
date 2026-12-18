@@ -1302,6 +1302,13 @@ function renderedUsersOf(history: ReadonlyArray<HistoryMessage>): Array<string |
   return users
 }
 
+/** Whether a history's rendered users are a prefix of the request's; `strict` also asks that it is short. */
+function usersPrefix(rendered: ReadonlyArray<string | undefined>, users: ReadonlyArray<string>, strict: boolean) {
+  if (rendered.length === 0 || rendered.length > users.length) return false
+  if (strict && rendered.length === users.length) return false
+  return rendered.every((text, index) => text === users[index])
+}
+
 /** The index of the `delivered`-th user message of a history, or `-1`. */
 function deliveredUserAt(history: ReadonlyArray<HistoryMessage>, delivered: number): number {
   let users = 0
@@ -1333,10 +1340,7 @@ function catchUpOf(
   const rendered = renderedUsersOf(history)
   // The request may carry messages the host's context has not stored yet, never the
   // other way round: a history that reaches further is one this prompt cannot carry.
-  if (rendered.length === 0 || rendered.length > visibleUsers.length) return undefined
-  for (let index = 0; index < rendered.length; index += 1) {
-    if (rendered[index] !== visibleUsers[index]) return undefined
-  }
+  if (!usersPrefix(rendered, visibleUsers, false)) return undefined
   const lastDelivered = deliveredUserAt(history, delivered)
   if (lastDelivered < 0) return undefined
   // A reply Vibe wrote itself is already in its session; the delta starts at the first
@@ -1360,15 +1364,29 @@ function catchUpOf(
 
 /**
  * The foreign assistant ids a seed carried (§3.4). A seed renders the whole request
- * prompt, whose last message is the user's own: an answer stored after that message is
- * not in it, so it stays undelivered and travels as the next turn's catch-up.
+ * prompt: an answer the prompt places before its last user message is in it, and one
+ * stored after that message is not, so it stays undelivered and travels as the next turn's
+ * catch-up.
+ *
+ * The history places that message only once the host has stored it. A history that lags
+ * the request — the prompt carries user messages after every one it holds, the message
+ * being sent at least — leaves nothing after that edge, so every answer in it was rendered;
+ * cutting at the history's own last user message would record none of them and the next
+ * turn would send the same answers again. A history that ends on a stored user message
+ * places that edge itself, so both cuts are the same one.
  *
  * When the host's request messages carry their stored ids, only the ids this plugin can
  * see in both are recorded — a message the request no longer renders was never delivered,
  * whatever the context still lists.
  */
-function seedCarried(history: ReadonlyArray<HistoryMessage>, promptIds: ReadonlySet<string>): string[] {
-  const last = lastUserAt(history)
+function seedCarried(
+  history: ReadonlyArray<HistoryMessage>,
+  promptUsers: ReadonlyArray<string>,
+  promptIds: ReadonlySet<string>,
+): string[] {
+  const tail = history[history.length - 1]
+  const lags = tail !== undefined && !storedUser(tail) && usersPrefix(renderedUsersOf(history), promptUsers, true)
+  const last = lags ? history.length - 1 : lastUserAt(history)
   if (last < 0) return []
   const carried = foreignOf(history.slice(0, last + 1))
   return promptIds.size === 0 ? carried : carried.filter((id) => promptIds.has(id))
@@ -2106,8 +2124,9 @@ export class Sessions {
    * What a new session's system block opens with: the identity paragraph every seed
    * carries, then the bridge note while the bridge is on (§4.6). With no bridge there is
    * nothing to reach, so naming those tools would name tools the session does not have.
-   * `"opencode"` mode's note names the set advertised right now, because a tool the model
-   * has to discover first is a tool it has no way to call.
+   * `"opencode"` mode's note names the set advertised right now, with the call form, because a name
+   * the model does not already hold is one it would look up or guess, and a guess at the top level
+   * is refused.
    */
   private seedNote(sessionID: string): string {
     if (this.bridge === undefined) return VIBE_IDENTITY
@@ -2944,7 +2963,7 @@ export class Sessions {
     // turn seeds: a reopen that fails after an idle retirement falls back to that seed
     // later, inside `start`, and would otherwise record no foreign history at all and
     // reseed on every turn after it.
-    const seedForeign = seedCarried(history, promptIds)
+    const seedForeign = seedCarried(history, visible.users, promptIds)
     const carried = seedSession ? seedForeign : (catchUp?.foreign ?? [])
     const plan: Plan = {
       seedSession,
@@ -4208,9 +4227,20 @@ export class Sessions {
           // A spare has no entry yet; what it advertised travels with it to the adopter.
           if (spare !== undefined) spare.forms = advertised
         })
-      // An unadopted spare's failure is read by `adopt`, if a session ever asks for it.
-      // Rejecting here with no adopter would be an unhandled rejection, not a diagnosis.
-      void ready.catch(() => {})
+      // An adopted spare's failure is reported by `adopt`; one still in the slot has
+      // nobody to read it, and a child that never started never emits an exit, so the
+      // slot would stay occupied forever: it is cleared and reported here, once.
+      void ready.catch((error) => {
+        const held = spare
+        if (held === undefined || this.spare !== held) return
+        this.spare = undefined
+        this.stopSpareIdle(held)
+        this.note("child.spare-failed", {
+          cwd: held.cwd,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+        void this.endSpare(held)
+      })
       spare = { client, cwd: place, ready }
       this.spare = spare
       this.armSpareIdle(spare)

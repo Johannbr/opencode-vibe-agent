@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { DiscoveryRefused, discover, teardownMechanism, teardownRemainder, type DiscoverInput } from "../src/catalog.ts"
+import { singleFlight } from "../src/plugin.ts"
 import { ContainmentError, observeTaskkillExit, running, stopAll } from "../src/runtime/process.ts"
 import { exitingChild } from "./lib/exiting.ts"
 import { AGENT, waitFor } from "./lib/harness.ts"
@@ -35,9 +36,21 @@ function log(stateDir: string): Array<Record<string, unknown>> {
     .map((line) => JSON.parse(line) as Record<string, unknown>)
 }
 
+/** The value of every `model` write the fake received, in the order they arrived. */
+function modelValues(stateDir: string): string[] {
+  return log(stateDir).flatMap((entry) =>
+    entry.ev === "config" && entry.configId === "model" && typeof entry.value === "string" ? [entry.value] : [],
+  )
+}
+
 /** How many `model` writes the fake received: the catalogue load, and any model switched to. */
 function modelWrites(stateDir: string): number {
-  return log(stateDir).filter((entry) => entry.ev === "config" && entry.configId === "model").length
+  return modelValues(stateDir).length
+}
+
+/** How many discovery children the fake served: one `session/new` per child. */
+function discoveries(stateDir: string): number {
+  return log(stateDir).filter((entry) => entry.ev === "recv" && entry.method === "session/new").length
 }
 
 /**
@@ -50,6 +63,14 @@ async function discovered(extra: Partial<DiscoverInput> = {}) {
   const f = fixture({ models: MODELS, initialModels: [MODELS[0]!.id] })
   const found = await discover({ binary: process.execPath, args: f.args, env: process.env, ...extra })
   return { stateDir: f.stateDir, found }
+}
+
+/** Why a discovery failed, for the cases whose point is that discovery fails. */
+async function failureReason(args: string[]): Promise<string> {
+  return discover({ binary: process.execPath, args, env: process.env }).then(
+    () => "discovery succeeded",
+    (cause: unknown) => String(cause),
+  )
 }
 
 describe("A2 discovery", () => {
@@ -72,7 +93,7 @@ describe("A2 discovery", () => {
   // there is the fallback: make the model current and read the selector back.
   const levelSources = [
     ["the model's own catalogue entry", { levelMeta: true }, 1],
-    ["switching to that model", {}, 2],
+    ["switching to that model", {}, 3],
   ] as const
   for (const [description, script, writes] of levelSources) {
     test(`levels come from ${description}`, async () => {
@@ -83,10 +104,90 @@ describe("A2 discovery", () => {
         ["low", "high", "max"],
       ])
       // The one write every discovery makes loads the remote catalogue; a model write
-      // beyond it is a switch, and only an entry without levels needs one.
+      // beyond it is a switch, and only an entry without levels needs one. A switch is
+      // followed by the write that puts the session back on the model it opened with.
       expect(modelWrites(f.stateDir)).toBe(writes)
     })
   }
+
+  // Vibe writes whatever model a `set_config_option` names into the user's own
+  // configuration (`vibe/acp/agent.py:1594-1602`), so the write that loads the remote
+  // catalogue repeats the model the session is already on: that pick is the user's, and
+  // the catalogue arrives either way (live, 3.2.3 and 3.2.4).
+  test("the catalogue-loading write repeats the model the session is already on", async () => {
+    // The shared configuration's pick is the second model, so a write of the first value
+    // in the list would be a switch the user never asked for.
+    const f = fixture({ models: MODELS, activeModel: MODELS[1]!.id })
+    const { models: catalog } = await discover({ binary: process.execPath, args: f.args, env: process.env })
+    const advertised = log(f.stateDir).find((entry) => entry.ev === "recv" && entry.method === "session/new")?.model
+    expect(advertised).toBe(MODELS[1]!.id)
+    // The write repeats exactly what session/new answered, so it changes nothing.
+    expect(modelValues(f.stateDir)[0]).toBe(MODELS[1]!.id)
+    // The no-op write still loads the catalogue, so both models are reported.
+    expect(catalog.map((model) => model.id)).toEqual(MODELS.map((model) => model.id))
+  })
+
+  // A model made current for its levels is the same durable write, and the catalogue is
+  // only complete after that round trip: the session is put back on the model it opened
+  // with before the child goes, so discovery costs the user no pick of their own.
+  test("a model discovery made current is put back, and a refusal costs no catalogue", async () => {
+    // No entry carries levels of its own, so every model that is not current is switched
+    // to, and the last write of the run is the one that returns the session to its model.
+    const restored = fixture({ models: MODELS })
+    const first = await discover({ binary: process.execPath, args: restored.args, env: process.env })
+    expect(first.models.map((model) => model.thinking)).toEqual([
+      ["none", "low", "high", "max"],
+      ["low", "high", "max"],
+    ])
+    expect(modelValues(restored.stateDir).at(-1)).toBe(MODELS[0]!.id)
+    // The load, the switch and the restore: nothing is written twice.
+    expect(modelWrites(restored.stateDir)).toBe(3)
+    expect(first.warning).toBeUndefined()
+    expect(first.restore).toBeUndefined()
+
+    // The same run with the runtime refusing that third write: the catalogue is still
+    // served, and the refusal is one line for the caller to log.
+    const refused = fixture({ models: MODELS, refuseConfig: { configId: "model", value: MODELS[0]!.id, after: 1 } })
+    const second = await discover({ binary: process.execPath, args: refused.args, env: process.env })
+    expect(second.models.length).toBe(MODELS.length)
+    expect(second.restore).toContain("could not be returned to")
+    expect(second.restore).not.toContain("\n")
+    expect(second.warning).toBeUndefined()
+  })
+
+  // A switch names a model the user did not pick, and Vibe writes `config.toml` before it
+  // replies (`vibe/acp/agent.py:1594-1602`), so the restore is armed before the write is sent
+  // rather than after its answer arrives: a model that may have been named durably is put back
+  // even when that write fails, not only when its reply is one this side happened to read.
+  test("a switch Vibe refuses is still put back", async () => {
+    // The write arrived and its answer was an error, so discovery fails on it — that model's
+    // levels were never read — and the session is still returned to the model it opened with,
+    // so the last write is that model.
+    const f = fixture({ models: MODELS, refuseConfig: { configId: "model", value: MODELS[1]!.id } })
+    const reason = await failureReason(f.args)
+    expect(reason).toContain("refuses")
+    // The load, the refused switch, and the restore.
+    expect(modelValues(f.stateDir)).toEqual([MODELS[0]!.id, MODELS[1]!.id, MODELS[0]!.id])
+  })
+
+  // A refused restore is one line for the host to log. A discovery that failed has no
+  // catalogue note to carry it — the failure is what the host logs — so the sentence rides
+  // that failure's message, in front of the reason discovery failed.
+  test("a failed discovery still carries the restore the runtime refused", async () => {
+    // The load repeats the model the session opened with; the switch to the other model is
+    // refused, so discovery fails, and the restore that follows it is refused too.
+    const f = fixture({
+      models: MODELS,
+      refuseConfig: [
+        { configId: "model", value: MODELS[1]!.id },
+        { configId: "model", value: MODELS[0]!.id, after: 1 },
+      ],
+    })
+    const reason = await failureReason(f.args)
+    expect(reason).toContain("could not be returned to")
+    // The reason discovery failed is still named, after the sentence.
+    expect(reason).toContain(`model refuses ${MODELS[1]!.id}`)
+  })
 
   // `_meta` is another process's input, so an entry that carries something other than
   // levels costs those levels only: the names it does hold are kept, and nothing is thrown.
@@ -141,6 +242,25 @@ describe("A2 discovery", () => {
     const f = fixture({ models: MODELS, initialModels: [MODELS[0]!.id] })
     await discover({ binary: process.execPath, args: f.args, env: process.env })
     expect(log(f.stateDir).filter((entry) => entry.method === "session/prompt")).toHaveLength(0)
+  })
+
+  test("one discovery runs at a time, and a trigger after it settled discovers again", async () => {
+    // Activation, the background tick, the manual command and a missing-model error all
+    // reach the same refresh. Each one that starts its own discovery boots a second runtime
+    // beside the first — two Python cold starts that only make each other slower — and
+    // writes the cache row twice (§3.7). What is measured is the children the fake saw.
+    const f = fixture({ models: MODELS, initialModels: [MODELS[0]!.id] })
+    const refresh = singleFlight(() => discover({ binary: process.execPath, args: f.args, env: process.env }))
+    const [first, second] = await Promise.all([refresh(), refresh()])
+    // The same flight, not two that happen to agree.
+    expect(second).toBe(first)
+    expect(first.models.map((model) => model.id)).toEqual(MODELS.map((model) => model.id))
+    expect(discoveries(f.stateDir)).toBe(1)
+
+    // The flight is not a one-shot: the cache expires again, and the next trigger is a new
+    // discovery rather than the answer of the one that already finished.
+    await refresh()
+    expect(discoveries(f.stateDir)).toBe(2)
   })
 
   test("the child is the user's own environment minus MISTRAL_API_KEY", async () => {
