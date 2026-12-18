@@ -4227,9 +4227,20 @@ export class Sessions {
           // A spare has no entry yet; what it advertised travels with it to the adopter.
           if (spare !== undefined) spare.forms = advertised
         })
-      // An unadopted spare's failure is read by `adopt`, if a session ever asks for it.
-      // Rejecting here with no adopter would be an unhandled rejection, not a diagnosis.
-      void ready.catch(() => {})
+      // An adopted spare's failure is reported by `adopt`; one still in the slot has
+      // nobody to read it, and a child that never started never emits an exit, so the
+      // slot would stay occupied forever: it is cleared and reported here, once.
+      void ready.catch((error) => {
+        const held = spare
+        if (held === undefined || this.spare !== held) return
+        this.spare = undefined
+        this.stopSpareIdle(held)
+        this.note("child.spare-failed", {
+          cwd: held.cwd,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+        void this.endSpare(held)
+      })
       spare = { client, cwd: place, ready }
       this.spare = spare
       this.armSpareIdle(spare)

@@ -43,7 +43,9 @@ host tools (e.g. `task_report`) inside Vibe; managed/organisation deployments; c
 
 ### 3.1 Process and session
 - One `vibe-acp` child per OpenCode session, spawned lazily, kept alive across turns, inside a Windows Job Object
-  (kill-on-close) or a POSIX process group assigned before the first ACP byte.
+  (kill-on-close) or a POSIX process group assigned before the first ACP byte. A spawn that cannot start is a soft
+  failure (§2.4) a caller can await, never an uncaught exception: it names the directory and the reason, and a
+  pre-started spare is never started for a directory that does not exist.
 
   The runtime itself is resolved once per activation: the `binary` option, `VIBE_ACP_PATH`, the absolute entries of
   `PATH`, then the `uv` tool directory: uv's executable directory (`UV_TOOL_BIN_DIR` when set, else `XDG_BIN_HOME`,

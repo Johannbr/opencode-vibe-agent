@@ -22,6 +22,7 @@
 // Vibe selects its credential itself, and §5 checks what it selected.
 
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process"
+import { statSync } from "node:fs"
 import { contain, type Job } from "./job.ts"
 
 export const SHUTDOWN_GRACE_MS = 2_000
@@ -223,6 +224,13 @@ export function childEnv(base: NodeJS.ProcessEnv): Record<string, string> {
 export interface Spawned {
   readonly child: ChildProcess
   readonly job?: Job
+  /**
+   * The child's own start: it resolves once the runtime is running and rejects once
+   * with the spawn error (a missing executable or cwd). This is the awaited form of
+   * the child's `error` event, which the launcher alone listens for, for the child's
+   * whole life, so that event can never become an uncaught exception.
+   */
+  readonly started: Promise<void>
 }
 
 /**
@@ -253,11 +261,49 @@ function runTaskkill(pid: number): Promise<void> {
 }
 
 /**
+ * The child's own start, and the one listener for its `error` event. An EventEmitter
+ * `error` with no listener throws, which the host reports as an uncaught exception and
+ * dies of; the listener stays for the child's life, so a later one is consumed too.
+ * A child that never started owns nothing, so the registration it may already have is
+ * released here instead of being counted as running or torn down later.
+ */
+function startedOf(child: ChildProcess): Promise<void> {
+  const started = new Promise<void>((resolve, reject) => {
+    if (child.pid !== undefined) resolve()
+    child.once("spawn", () => resolve())
+    child.on("error", (error) => {
+      if (child.pid === undefined) {
+        registry.delete(child)
+        settled.add(child)
+      }
+      reject(error)
+    })
+  })
+  // A caller may never await it: an unread rejection must not be the next uncaught event.
+  started.catch(() => {})
+  return started
+}
+
+/** Whether a path is an existing directory; the child's cwd must be one. */
+function existsDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
  * Starts the child and takes ownership of its tree before returning. Throws
  * `ContainmentError` — after killing the child it just started — when ownership
  * cannot be established on Windows.
  */
 export function spawn(input: SpawnInput, seam: SpawnSeam = {}): Spawned {
+  // A directory that is not there cannot host the child. Refusing it here names the
+  // directory, where the asynchronous spawn failure names only the executable (§2.4).
+  if (!existsDirectory(input.cwd)) {
+    throw new Error(`vibe-agent: the directory ${input.cwd} does not exist, so vibe-acp cannot be started there`)
+  }
   const child = nodeSpawn(input.binary, [...(input.args ?? [])], {
     cwd: input.cwd,
     env: childEnv(input.env),
@@ -267,11 +313,12 @@ export function spawn(input: SpawnInput, seam: SpawnSeam = {}): Spawned {
     // A process group makes the POSIX teardown kill the tree, not just the root.
     detached: process.platform !== "win32",
   })
+  const started = startedOf(child)
   installExitHook()
 
   if (process.platform !== "win32") {
     registry.set(child, input.owner === undefined ? {} : { owner: input.owner })
-    return { child }
+    return { child, started }
   }
 
   // The documented opt-in (ARCHITECTURE §3.5): no job is created or assigned, and the
@@ -279,7 +326,7 @@ export function spawn(input: SpawnInput, seam: SpawnSeam = {}): Spawned {
   if (input.containment === "taskkill") {
     const taskkill = seam.taskkill ?? runTaskkill
     registry.set(child, { taskkill, owner: input.owner, teardownMs: seam.teardownMs })
-    return { child, job: undefined }
+    return { child, started, job: undefined }
   }
 
   const factory = seam.contain === null ? undefined : (seam.contain ?? contain)
@@ -305,7 +352,7 @@ export function spawn(input: SpawnInput, seam: SpawnSeam = {}): Spawned {
     )
   }
   registry.set(child, input.owner === undefined ? { job } : { job, owner: input.owner })
-  return { child, job }
+  return { child, started, job }
 }
 
 /** Best-effort root kill for a child whose containment was refused. */

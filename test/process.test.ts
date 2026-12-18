@@ -123,6 +123,30 @@ describe.skipIf(!WINDOWS)("fail closed", () => {
   })
 })
 
+// §2.4: a spawn that cannot start is a soft failure the caller awaits, never an
+// uncaught exception. A missing executable with an existing cwd is the case a cwd
+// pre-check cannot mask: libuv reports it asynchronously, as the child's own error.
+test("a child that cannot start rejects its start and leaves nothing running", async () => {
+  const escaped: unknown[] = []
+  const listener = (error: Error) => escaped.push(error)
+  process.on("uncaughtException", listener)
+  try {
+    const spawned = spawn(
+      { ...input([]), binary: join(dir(), "missing.exe") },
+      // The Windows path contains a child that started; this one never does, so the
+      // seam keeps the case about the spawn failure instead of the machine's jobs.
+      { contain: () => ({ active: () => 0, terminate: () => {}, close: () => {} }) },
+    )
+    // One event-loop turn: the failure arrives on a later tick than the spawn call.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(escaped).toHaveLength(0)
+    await expect(spawned.started).rejects.toThrow(/ENOENT|Executable not found/)
+    expect(running()).toBe(0)
+  } finally {
+    process.off("uncaughtException", listener)
+  }
+})
+
 describe.skipIf(!WINDOWS)("the Windows job object", () => {
   test("the child is contained and a stop empties its tree", async () => {
     const pidFile = join(dir(), "pid")

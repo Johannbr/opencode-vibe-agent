@@ -158,6 +158,8 @@ interface Tree {
   readonly child: ChildProcess
   readonly job?: { active(): number | undefined; terminate(): void }
   readonly connection: Connection
+  /** The launcher's start of this child: rejects once when it could not start. */
+  readonly started: Promise<void>
   /** False once this tree was replaced: its exit and its close belong to a child nobody holds. */
   listening: boolean
   /** Set when its connection ended; every request written after that fails on a dead pipe. */
@@ -293,7 +295,14 @@ export class AcpClient {
       )
 
     const connection = app.connect(ndJsonStream(writable, readable)) as unknown as Connection
-    const tree: Tree = { child, job: spawned.job, connection, listening: true, ended: false }
+    const tree: Tree = {
+      child,
+      job: spawned.job,
+      connection,
+      started: spawned.started,
+      listening: true,
+      ended: false,
+    }
     this.tree = tree
     child.once("exit", () => {
       // The stream is closed first so nothing waits on it, and the owner is told before any
@@ -352,6 +361,7 @@ export class AcpClient {
     let replaced = false
     try {
       for (;;) {
+        await this.ensureStarted()
         const advertised = this.elicitation
         try {
           answer = await this.request("initialize", {
@@ -395,6 +405,21 @@ export class AcpClient {
     // The runtime's own answer decides what a prompt may carry (ARCHITECTURE §3.2).
     this.runtime = capabilitiesOf(answer)
     return this.runtime
+  }
+
+  /**
+   * The child under this tree is running, or the spawn's failure is thrown with the
+   * directory it could not start in. A request written to a child that never started
+   * waits forever for an answer, so this comes before the handshake of every tree,
+   * including one a retry has just replaced.
+   */
+  private async ensureStarted(): Promise<void> {
+    try {
+      await this.tree.started
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new Error(sanitize(`vibe-agent: vibe-acp could not start in ${this.input.cwd}: ${reason}`, 600))
+    }
   }
 
   /**

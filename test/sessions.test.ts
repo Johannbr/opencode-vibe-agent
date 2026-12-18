@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
 import { AGENT_HEADER, KIND_HEADER, ROUTE_HEADER, SESSION_HEADER, STORAGE_SESSION } from "../src/config.ts"
@@ -1431,6 +1431,32 @@ describe("the pre-started spare", () => {
     expect(h.events.filter((event) => event.event === "child.started")).toHaveLength(1)
     expect(h.prompts()).toHaveLength(1)
     await h.dispose()
+  })
+
+  // §2.4: a location whose directory is gone is a soft failure with one line, never an
+  // uncaught exception. A spawn that cannot enter its cwd fails asynchronously, as the
+  // child's own error event, so it used to escape the synchronous catch meant to report it.
+  test("a warm for a removed directory starts no spare and reports it once", async () => {
+    const h = harness({})
+    const escaped: unknown[] = []
+    const listener = (error: Error) => escaped.push(error)
+    process.on("uncaughtException", listener)
+    try {
+      rmSync(h.cwd, { recursive: true, force: true })
+      h.sessions.warm(h.cwd)
+      // The failure is delivered on a later tick, after `warm` has returned.
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(escaped).toHaveLength(0)
+      expect(h.entries("start")).toHaveLength(0)
+      expect(spareOf(h)).toBeUndefined()
+      const failed = h.events.filter((event) => event.event === "child.spare-failed")
+      expect(failed).toHaveLength(1)
+      expect(failed[0]?.data?.cwd).toBe(h.cwd)
+      expect(String(failed[0]?.data?.reason).length).toBeGreaterThan(0)
+    } finally {
+      process.off("uncaughtException", listener)
+      await h.dispose()
+    }
   })
 
   // Only Windows contains a child at all (POSIX uses the process group), so this is the
