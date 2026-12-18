@@ -1156,7 +1156,9 @@ running turn is recorded as a user message after the just-written tool result �
 message. The host keeps the injected call and its native result in session history and replays them in every later request,
 so a tool result in any earlier tool message is history, never a continuation, and a follow-up message is a new prompt
 that reaches Vibe normally. A continuation that also carries a user message the session has not delivered yet (the steer)
-resolves the park and then sends that message to Vibe within the same request, once the running turn has settled. A request
+resolves the park and then sends that message to Vibe within the same request, once the running turn has settled.
+When several host calls share a turn, their continuations all await its end. Only the continuation that still owns
+the stream delivers pending messages, including dynamically loaded instructions replayed across calls. A request
 whose last message answers a host call that is no longer parked is a late result:
 it is discarded with an `abandoned` finish and never replayed. A park leaves the registry the moment its continuation
 resolves it or it is abandoned, so the registry holds only live parks — waiting or injected — and never grows without

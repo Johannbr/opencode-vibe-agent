@@ -1491,6 +1491,64 @@ describe("a parked bridged call", () => {
     await h.dispose()
   })
 
+  test("only the final continuation delivers instructions replayed across two host calls", async () => {
+    const calls = [
+      ...DELEGATE_TURN,
+      { call: { id: "c2", tool: BRIDGED, input: SUBAGENT_INPUT } },
+      { permission: { id: "c2" } },
+      { mcpCall: { tool: "subagent", input: SUBAGENT_INPUT } },
+      { update: { id: "c2", status: "completed", text: "done" } },
+    ]
+    const h = harness({ turns: [calls, [{ text: "instructions received" }]] }, { hostTools: ["subagent"] })
+    await h.ready()
+    const start = h.driveLive({ prompt: userPrompt("go") })
+    const result = { type: "text" as const, value: "done" }
+    const history = continuation("go", await parked(start), result)
+    history.push(...userPrompt("Instructions from: /project/lib/AGENTS.md\nUse strict mode."))
+    const first = h.driveLive({ prompt: history })
+    const second = continuation([], await parked(first), result)
+    const last = await h.settle({ prompt: [...history, ...second] })
+    expect(last.error).toBeUndefined()
+    expect(text(last.parts)).toContain("instructions received")
+    expect((await first.done).error).toBeUndefined()
+    expect((await start.done).error).toBeUndefined()
+    expect(h.prompts()).toHaveLength(2)
+    expect(h.prompts()[1]).toContain("Use strict mode.")
+    await h.dispose()
+  })
+
+  test("a steer after a capped turn still reaches the stream before its finish", async () => {
+    const calls = [
+      ...DELEGATE_TURN,
+      { call: { id: "c2", tool: BRIDGED, input: SUBAGENT_INPUT } },
+      { permission: { id: "c2" } },
+      { mcpCall: { tool: "subagent", input: SUBAGENT_INPUT } },
+      { update: { id: "c2", status: "completed", text: "done" } },
+      // Vibe's own reason for ending the turn, not the clean `end_turn`.
+      { stop: "max_turn_requests" },
+    ]
+    const h = harness({ turns: [calls, [{ text: "steer answered" }]] }, { hostTools: ["subagent"] })
+    await h.ready()
+    const start = h.driveLive({ prompt: userPrompt("go") })
+    const result = { type: "text" as const, value: "done" }
+    const history = continuation("go", await parked(start), result)
+    history.push(...userPrompt("while it runs: focus on the tests"))
+    const first = h.driveLive({ prompt: history })
+    const second = continuation([], await parked(first), result)
+    const last = await h.settle({ prompt: [...history, ...second] })
+    expect(last.error).toBeUndefined()
+    expect(text(last.parts)).toContain("steer answered")
+    // The capped turn's finish must not close the stream before the follow-up reply:
+    // one finish, and it is the follow-up's own.
+    const finishes = parts(last.parts, "finish")
+    expect(finishes).toHaveLength(1)
+    expect(finishes[0]!.finishReason).toEqual({ unified: "stop", raw: "end_turn" })
+    expect((await first.done).error).toBeUndefined()
+    expect((await start.done).error).toBeUndefined()
+    expect(h.prompts()).toHaveLength(2)
+    await h.dispose()
+  })
+
   test("a historical tool result does not resolve a live park; the correct result wins", async () => {
     const h = harness(
       { turns: [DELEGATE_TURN, DELEGATE_TURN, [{ text: "after" }]] },
