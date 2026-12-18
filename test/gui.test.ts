@@ -270,6 +270,15 @@ describe("the GUI plugin's manifest", () => {
     expect(existsSync(new URL("init.js", DIRECTORY))).toBe(true)
   })
 
+  test("it declares server-write for the rpc it calls, and not servers", () => {
+    // `Server.RpcAsync` is the only call here that needs a capability, and contract 1.21 puts it
+    // under `server-write`; `"servers"` covers only `ctx.AddServerSource` and `Servers.Connect`,
+    // which the entry never calls. Third-party plugins are default-deny, so an undeclared
+    // capability is a refused call, and a declared extra one is a permission nobody asked for.
+    expect(MANIFEST).toMatch(/^capabilities = \["server-write"\]$/mu)
+    expect(MANIFEST).not.toMatch(/^capabilities = .*"servers"/mu)
+  })
+
   test("it defines a window half, and requires nothing but the plugin API", () => {
     // The `require` handed to the evaluator throws for every other id: one dependency is the one
     // packaging mistake the host itself reports nowhere.
